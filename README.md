@@ -1,0 +1,86 @@
+# PDF2PDF Translator
+
+**Dịch nguyên một cuốn sách PDF sang ngôn ngữ khác mà vẫn giữ y nguyên trang sách (hình, bảng, bố cục).**
+PDF vào, PDF ra. Dùng tài khoản AI bạn đã có (Claude, ChatGPT/Codex, Gemini), không cần biết lập trình.
+
+*Translate a whole PDF book into another language, keeping every page layout. PDF in, PDF out.*
+
+---
+
+## Cần có gì?
+
+| Cần | Ghi chú |
+|---|---|
+| Máy tính **Windows 10 hoặc 11** | |
+| **Node.js** | Tải ở https://nodejs.org (bản LTS), bấm cài, cứ bấm Next. |
+| **Một tài khoản AI** (ít nhất một) | **Claude** (gói Pro/Max) · hoặc **ChatGPT** (Plus trở lên, dùng Codex) · hoặc **Google** (Gemini CLI) |
+
+Không cần khóa API, không trả thêm tiền: chương trình dùng gói thuê bao bạn đang có.
+
+---
+
+## Cách dùng (tải bản dựng sẵn — dễ nhất)
+
+**Bước 1. Tải chương trình**
+Vào trang [Releases](../../releases/latest), tải file `pdf2pdf-translator-...-windows.zip`.
+Bấm chuột phải vào file → **Extract All** (Giải nén tất cả) → **Extract**.
+
+**Bước 2. Cài AI (chỉ làm một lần)**
+Bấm phím Windows, gõ `PowerShell`, Enter. Dán dòng dưới rồi Enter:
+```
+npm i -g @anthropic-ai/claude-code
+```
+Gõ `claude` rồi Enter, chọn **đăng nhập bằng tài khoản Claude**. Xong thì đóng cửa sổ.
+(Dùng ChatGPT thay cho Claude: `npm i -g @openai/codex`, rồi `codex login`.)
+
+**Bước 3. Bỏ sách vào**
+Mở thư mục vừa giải nén, vào thư mục **`sach`**, chép file PDF cần dịch vào đó.
+
+**Bước 4. Bấm đúp `DICH-SACH.bat`**
+Cửa sổ đen hiện ra. Gõ `t` rồi Enter để **kiểm tra** AI có chạy không (thấy PASS là được).
+Sau đó bấm **Enter** để dịch. Cứ để máy chạy, không cần làm gì.
+
+**Bước 5. Lấy sách đã dịch**
+Dịch xong, thư mục **`sach\da-dich`** tự mở ra. Sách tiếng Việt có tên dạng `ten-sach.vi.pdf`.
+
+> **Tắt máy, cúp điện hay AI báo "hết hạn mức" giữa chừng?** Không mất gì. Đợi một lúc, bấm đúp lại
+> `DICH-SACH.bat`, Enter. Máy dịch tiếp phần còn thiếu, không dịch lại phần đã xong.
+
+---
+
+## Đổi ngôn ngữ đích, chọn trang
+
+Trong cửa sổ đen, gõ `s` để mở file cài đặt (`cau-hinh.toml`) bằng Notepad:
+
+- `ngon_ngu = "vi"` → ngôn ngữ đích. Ví dụ `"en"` tiếng Anh, `"fr"` tiếng Pháp, `"ru"` tiếng Nga, `"de"` tiếng Đức.
+- `trang = ""` → cả cuốn. `trang = "1,3,5"` hoặc `"10-20"` → chỉ các trang đó. Phần này ra **file riêng**
+  (`ten-sach.vi.trang-1,3,5.pdf`), không bao giờ ghi đè bản dịch cả cuốn.
+- Có cả Claude lẫn ChatGPT? Đổi `bat = false` thành `bat = true` ở khối AI đó: các AI **dịch cùng lúc**, nhanh hơn.
+
+Lưu (Ctrl+S), đóng Notepad, gõ `t` để kiểm tra lại.
+
+**Sách gốc** viết bằng tiếng gì cũng được: Anh, Pháp, Nga, Trung, Nhật, Đức…
+**Ngôn ngữ đích** hiện hỗ trợ chữ Latinh, Kirin, Hy Lạp (Việt, Anh, Pháp, Nga, Đức, Tây Ban Nha…).
+Chưa hỗ trợ dịch *sang* tiếng Trung, Nhật, Hàn, Ả Rập.
+Chương trình được tinh chỉnh kỹ nhất cho **sách y khoa, khoa học**: giữ đúng từng con số, đơn vị, liều thuốc.
+Sách luật, giáo trình, truyện vẫn dịch được, nhưng văn phong thiên về sách học thuật.
+
+---
+
+## Cách dùng khi tải mã nguồn (git clone)
+
+Cần thêm **Rust**: tải ở https://rustup.rs, bấm cài, cứ Enter.
+```
+git clone https://github.com/drquochoai/pdf2pdf-translator.git
+cd pdf2pdf-translator
+```
+Rồi làm từ **Bước 2** ở trên. Lần đầu bấm `DICH-SACH.bat`, máy tự dựng chương trình (mất vài phút).
+
+Dùng dòng lệnh: `target\release\pdf2pdf.exe --help`.
+Hướng dẫn đầy đủ: [docs/HUONG-DAN.md](docs/HUONG-DAN.md) · hướng dẫn nhanh: [HUONG-DAN-NHANH.md](HUONG-DAN-NHANH.md).
+
+---
+
+## Giấy phép
+
+MIT hoặc Apache-2.0. Phần đọc/dựng PDF (`crates/base`) lấy từ Open Document Translate 1.8.0 (MIT OR Apache-2.0).

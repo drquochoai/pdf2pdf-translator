@@ -1,0 +1,735 @@
+//! The local AI CLIs as plain translation pipes: one turn, no tools, no
+//! project settings, no session kept, JSON out. Claude Code, Codex and Gemini
+//! CLI are supported; each uses the user's own login (API key variables are
+//! removed from the child unless asked, so a subscription is not silently
+//! replaced by paid API calls).
+
+use anyhow::{anyhow, Context, Result};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// Which CLI does the translating.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum Ai {
+    Claude,
+    Codex,
+    Gemini,
+    /// An OpenAI-compatible HTTP API (through curl; config file only).
+    #[value(skip)]
+    Api,
+    /// Any program: request on stdin, answer on stdout (config file only).
+    #[value(skip)]
+    Lenh,
+}
+
+impl Ai {
+    pub fn name(self) -> &'static str {
+        match self {
+            Ai::Claude => "claude",
+            Ai::Codex => "codex",
+            Ai::Gemini => "gemini",
+            Ai::Api => "api",
+            Ai::Lenh => "lenh",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<Ai> {
+        Some(match s {
+            "claude" => Ai::Claude,
+            "codex" => Ai::Codex,
+            "gemini" => Ai::Gemini,
+            "api" => Ai::Api,
+            "lenh" => Ai::Lenh,
+            _ => return None,
+        })
+    }
+    /// Model used when none is given ("" = the CLI's own default).
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Ai::Claude => "haiku",
+            _ => "",
+        }
+    }
+}
+
+pub struct Agent {
+    pub ai: Ai,
+    pub exe: PathBuf,
+    /// "" = the CLI's default model.
+    pub model: String,
+    pub timeout: Duration,
+    /// Empty directory the CLI runs in (no CLAUDE.md / AGENTS.md / GEMINI.md).
+    pub cwd: PathBuf,
+    pub keep_api_key: bool,
+    /// Let the model think first (more output tokens; off by default).
+    pub think: bool,
+    /// Ask the CLI for schema-checked JSON (Claude `--json-schema`, Codex
+    /// `--output-schema`). Off: plain JSON text parsed leniently here.
+    pub schema: bool,
+    /// `api`: base URL (before `/chat/completions`).
+    pub url: String,
+    /// `api`: the key (never printed or logged; goes to curl on stdin).
+    pub key: String,
+    /// `api`: ask for `response_format: json_object`.
+    pub json_mode: bool,
+    /// `lenh`: program and arguments with `{he_thong}`, `{model}`, `{anh}`.
+    pub cmd: Vec<String>,
+    /// Extra environment for the child (e.g. `CLAUDE_CONFIG_DIR` / `CODEX_HOME`
+    /// of a second subscription account).
+    pub env: Vec<(String, String)>,
+}
+
+impl Agent {
+    /// A CLI agent with the usual switches (no API fields).
+    pub fn cli(ai: Ai, exe: PathBuf, model: String, timeout: Duration, cwd: PathBuf) -> Self {
+        Agent {
+            ai,
+            exe,
+            model,
+            timeout,
+            cwd,
+            keep_api_key: false,
+            think: false,
+            schema: false,
+            url: String::new(),
+            key: String::new(),
+            json_mode: false,
+            cmd: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+}
+
+/// What one call cost and returned.
+pub struct Reply {
+    pub map: serde_json::Map<String, Value>,
+    pub input_tokens: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output_tokens: u64,
+    pub thinking_tokens: u64,
+    pub turns: u64,
+    pub cost_usd: f64,
+    pub ms: u128,
+}
+
+#[derive(Debug)]
+pub enum CallError {
+    /// Plan limit reached or not logged in: stop, keep what is done.
+    Limit(String),
+    /// Rate limited / overloaded for now: rest a little, then go on.
+    Busy(String),
+    /// Anything else (bad JSON, crash, timeout): retry.
+    Other(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallError::Limit(m) => write!(f, "hết hạn mức: {m}"),
+            CallError::Busy(m) => write!(f, "quá tải / gọi nhanh quá: {m}"),
+            CallError::Other(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+/// The CLI's executable. On Windows npm installs `.cmd` wrappers; Claude's
+/// real `claude.exe` is used directly (a multi-line system prompt breaks in
+/// cmd.exe). Codex and Gemini get only short arguments, so their wrappers do.
+pub fn find_exe(ai: Ai, given: Option<&Path>) -> Result<PathBuf> {
+    if let Some(p) = given {
+        return Ok(p.to_path_buf());
+    }
+    let var = format!("ODT_{}", ai.name().to_uppercase());
+    if let Ok(p) = std::env::var(&var) {
+        return Ok(PathBuf::from(p));
+    }
+    let name = match ai {
+        Ai::Api => "curl",
+        Ai::Lenh => return Err(anyhow!("loại lenh: chương trình lấy từ `lenh`")),
+        _ => ai.name(),
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        // The Codex desktop installer puts the CLI here without touching PATH.
+        dirs.push(PathBuf::from(local).join("Programs/OpenAI/Codex/bin"));
+    }
+    for dir in dirs {
+        let exe = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+        if exe.is_file() {
+            return Ok(exe);
+        }
+        if cfg!(windows) && dir.join(format!("{name}.cmd")).is_file() {
+            if ai == Ai::Claude {
+                let inner = dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+                if inner.is_file() {
+                    return Ok(inner);
+                }
+            } else {
+                return Ok(dir.join(format!("{name}.cmd")));
+            }
+        }
+    }
+    Err(anyhow!(match ai {
+        Ai::Claude => "không tìm thấy Claude Code (claude). Cài: npm i -g @anthropic-ai/claude-code, rồi chạy `claude` một lần để đăng nhập; hoặc chỉ đường dẫn bằng --chuong-trinh",
+        Ai::Codex => "không tìm thấy Codex CLI (codex). Cài: npm i -g @openai/codex, rồi chạy `codex login`; hoặc chỉ đường dẫn bằng --chuong-trinh / biến ODT_CODEX",
+        Ai::Gemini => "không tìm thấy Gemini CLI (gemini). Cài: npm i -g @google/gemini-cli, rồi chạy `gemini` một lần để đăng nhập; hoặc chỉ đường dẫn bằng --chuong-trinh / biến ODT_GEMINI",
+        Ai::Api => "không tìm thấy curl (Windows 10/11 có sẵn trong C:\\Windows\\System32); chỉ đường dẫn bằng chuong_trinh",
+        Ai::Lenh => "",
+    }))
+}
+
+impl Agent {
+    /// Label stored with each translation and in the log.
+    pub fn label(&self) -> String {
+        if self.model.is_empty() {
+            format!("{}-mac-dinh", self.ai.name())
+        } else if matches!(self.ai, Ai::Claude | Ai::Api | Ai::Lenh) {
+            self.model.clone()
+        } else {
+            format!("{}:{}", self.ai.name(), self.model)
+        }
+    }
+
+    pub fn translate(&self, system: &str, user: &str, schema: &Value) -> Result<Reply, CallError> {
+        self.ask(system, user, schema, &[])
+    }
+
+    /// One request; `images` (PNG files) go with it for the vision pass on
+    /// scanned pages.
+    pub fn ask(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+        match self.ai {
+            Ai::Claude => self.ask_claude(system, user, schema, images),
+            Ai::Codex => self.ask_codex(system, user, schema, images),
+            Ai::Gemini => self.ask_gemini(system, user, images),
+            Ai::Api => self.ask_api(system, user, images),
+            Ai::Lenh => self.ask_lenh(system, user, images),
+        }
+    }
+
+    fn ask_claude(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+        let t0 = Instant::now();
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(["-p", "--model", &self.model])
+            .args(["--tools", "", "--setting-sources", ""])
+            .args(["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"])
+            .arg("--system-prompt")
+            .arg(system);
+        // Pictures only go in through the stream-json input (base64 blocks).
+        let input = if images.is_empty() {
+            cmd.args(["--output-format", "json"]);
+            user.to_string()
+        } else {
+            cmd.args(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+            let mut content = Vec::new();
+            for p in images {
+                let data = std::fs::read(p).map_err(|e| CallError::Other(format!("đọc {}: {e}", p.display())))?;
+                content.push(serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(&data)}}));
+            }
+            content.push(serde_json::json!({"type": "text", "text": user}));
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": content}}).to_string() + "\n"
+        };
+        if self.schema {
+            cmd.arg("--json-schema").arg(schema.to_string());
+        }
+        if !self.think {
+            // Translation needs no hidden reasoning: ~60% fewer output tokens.
+            cmd.env("MAX_THINKING_TOKENS", "0")
+                .env("CLAUDE_CODE_DISABLE_THINKING", "1")
+                .env("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING", "1")
+                .args(["--effort", "low", "--settings", r#"{"alwaysThinkingEnabled":false}"#]);
+        }
+        // Nothing but the translation request in the prompt (and no date that
+        // changes daily and would break the prompt cache).
+        for v in [
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            "CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO",
+            "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+            "CLAUDE_CODE_DISABLE_CURRENT_DATE",
+            "DISABLE_AUTOUPDATER",
+            "DISABLE_ERROR_REPORTING",
+        ] {
+            cmd.env(v, "1");
+        }
+        if !self.keep_api_key {
+            cmd.env_remove("ANTHROPIC_API_KEY");
+        }
+        let (status, stdout, stderr) = self.run(cmd, &input, t0)?;
+        // json: one object; stream-json: one event per line, the last is "result".
+        let v: Value = stdout
+            .lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+            .find(|v| v["type"] == "result")
+            .or_else(|| serde_json::from_str(stdout.trim()).ok())
+            .ok_or_else(|| classify(&format!("{} {}", stdout.trim(), stderr.trim()), status.code()))?;
+        if v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success" {
+            let msg = v["result"].as_str().unwrap_or(&stdout).to_string();
+            return Err(classify(&msg, status.code()));
+        }
+        let map = match &v["structured_output"] {
+            Value::Object(m) => m.clone(),
+            _ => as_map(v["result"].as_str().unwrap_or(""))?,
+        };
+        let u = &v["usage"];
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        Ok(Reply {
+            map,
+            input_tokens: n("input_tokens"),
+            cache_read: n("cache_read_input_tokens"),
+            cache_write: n("cache_creation_input_tokens"),
+            output_tokens: n("output_tokens"),
+            thinking_tokens: u["output_tokens_details"]["thinking_tokens"].as_u64().unwrap_or(0),
+            turns: v["num_turns"].as_u64().unwrap_or(0),
+            cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+            ms: t0.elapsed().as_millis(),
+        })
+    }
+
+    /// `codex exec`: the system prompt replaces Codex's own instructions
+    /// (`model_instructions_file`, ~5k tokens less per call), shell tools are
+    /// off, the sandbox is read-only and nothing is asked or kept.
+    fn ask_codex(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+        let t0 = Instant::now();
+        let sys = system_file(&self.cwd, system)?;
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"])
+            .args(["-s", "read-only", "-C"])
+            .arg(&self.cwd)
+            .args(["-c", "approval_policy=never", "-c", "web_search=disabled"])
+            .args(["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"])
+            .arg("-c")
+            .arg(format!("model_instructions_file={}", toml_str(&sys)))
+            .arg("-c")
+            .arg(format!("model_reasoning_effort={}", if self.think { "medium" } else { "low" }));
+        if !self.model.is_empty() {
+            cmd.args(["-m", &self.model]);
+        }
+        if self.schema {
+            let f = write_if_changed(&self.cwd.join("schema.json"), &schema.to_string())?;
+            cmd.arg("--output-schema").arg(f);
+        }
+        // The child runs in its own empty folder: paths must be absolute.
+        for p in images {
+            cmd.arg(format!("--image={}", abs(p).display()));
+        }
+        cmd.arg("-");
+        if !self.keep_api_key {
+            cmd.env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY");
+        }
+        let (status, stdout, stderr) = self.run(cmd, user, t0)?;
+        let mut text = None;
+        let mut usage = Value::Null;
+        let mut error = None;
+        for v in stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
+            match v["type"].as_str().unwrap_or("") {
+                "item.completed" if v["item"]["type"] == "agent_message" => {
+                    text = v["item"]["text"].as_str().map(str::to_string);
+                }
+                "turn.completed" => usage = v["usage"].clone(),
+                "error" => error = v["message"].as_str().map(str::to_string),
+                "turn.failed" => error = v["error"]["message"].as_str().map(str::to_string).or(error),
+                _ => {}
+            }
+        }
+        let Some(text) = text else {
+            let msg = error.unwrap_or_else(|| format!("{} {}", stdout.trim(), stderr.trim()));
+            return Err(classify(&msg, status.code()));
+        };
+        let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+        let cached = n("cached_input_tokens");
+        Ok(Reply {
+            map: as_map(&text)?,
+            input_tokens: n("input_tokens").saturating_sub(cached),
+            cache_read: cached,
+            cache_write: n("cache_write_input_tokens"),
+            output_tokens: n("output_tokens"),
+            thinking_tokens: n("reasoning_output_tokens"),
+            turns: 1,
+            cost_usd: 0.0,
+            ms: t0.elapsed().as_millis(),
+        })
+    }
+
+    /// Gemini CLI headless: `GEMINI_SYSTEM_MD` replaces its system prompt,
+    /// the request comes on stdin, pictures as `@file` in the prompt.
+    fn ask_gemini(&self, system: &str, user: &str, images: &[PathBuf]) -> Result<Reply, CallError> {
+        let t0 = Instant::now();
+        let sys = system_file(&self.cwd, system)?;
+        let mut cmd = Command::new(&self.exe);
+        let mut prompt = String::from("Làm theo yêu cầu ở trên. Chỉ trả JSON.");
+        for p in images {
+            prompt.push_str(&format!(" @{}", abs(p).display().to_string().replace('\\', "/")));
+        }
+        cmd.args(["--output-format", "json", "-p"]).arg(&prompt).env("GEMINI_SYSTEM_MD", &sys);
+        if !self.model.is_empty() {
+            cmd.args(["-m", &self.model]);
+        }
+        if !self.keep_api_key {
+            cmd.env_remove("GEMINI_API_KEY").env_remove("GOOGLE_API_KEY");
+        }
+        let (status, stdout, stderr) = self.run(cmd, user, t0)?;
+        let start = stdout.find('{').unwrap_or(0);
+        let v: Value = serde_json::from_str(stdout[start..].trim())
+            .map_err(|_| classify(&format!("{} {}", stdout.trim(), stderr.trim()), status.code()))?;
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            return Err(classify(&e.to_string(), status.code()));
+        }
+        let mut r = Reply {
+            map: as_map(v["response"].as_str().unwrap_or(""))?,
+            input_tokens: 0,
+            cache_read: 0,
+            cache_write: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            turns: 1,
+            cost_usd: 0.0,
+            ms: t0.elapsed().as_millis(),
+        };
+        if let Some(models) = v["stats"]["models"].as_object() {
+            for m in models.values() {
+                let t = &m["tokens"];
+                let n = |k: &str| t[k].as_u64().unwrap_or(0);
+                r.cache_read += n("cached");
+                r.input_tokens += n("prompt").saturating_sub(n("cached"));
+                r.output_tokens += n("candidates");
+                r.thinking_tokens += n("thoughts");
+            }
+        }
+        Ok(r)
+    }
+
+    /// OpenAI-compatible `POST {url}/chat/completions` through curl. The key
+    /// goes in curl's config on stdin (never on the command line, never in a
+    /// file); the body is a file in the empty folder, removed afterwards.
+    fn ask_api(&self, system: &str, user: &str, images: &[PathBuf]) -> Result<Reply, CallError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let t0 = Instant::now();
+        let content = if images.is_empty() {
+            Value::String(user.to_string())
+        } else {
+            let mut parts = Vec::new();
+            for p in images {
+                let data = std::fs::read(p).map_err(|e| CallError::Other(format!("đọc {}: {e}", p.display())))?;
+                parts.push(serde_json::json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", b64(&data))}}));
+            }
+            parts.push(serde_json::json!({"type": "text", "text": user}));
+            Value::Array(parts)
+        };
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+            "temperature": 0.2,
+            "stream": false,
+        });
+        if self.json_mode {
+            body["response_format"] = serde_json::json!({"type": "json_object"});
+        }
+        let file = self.cwd.join(format!("yeu-cau-{}-{}.json", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&file, body.to_string()).map_err(|e| CallError::Other(format!("ghi {}: {e}", file.display())))?;
+        let mut conf = format!(
+            "url = {}\nrequest = \"POST\"\nheader = \"Content-Type: application/json\"\ndata-binary = {}\nwrite-out = \"\\n%{{http_code}}\"\nmax-time = {}\nsilent\nshow-error\n",
+            curl_q(&format!("{}/chat/completions", self.url.trim_end_matches('/'))),
+            curl_q(&format!("@{}", abs(&file).display())),
+            self.timeout.as_secs()
+        );
+        if !self.key.is_empty() {
+            conf.push_str(&format!("header = {}\n", curl_q(&format!("Authorization: Bearer {}", self.key))));
+        }
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(["-K", "-"]);
+        let res = self.run(cmd, &conf, t0);
+        let _ = std::fs::remove_file(&file);
+        let (status, stdout, stderr) = res?;
+        let hide = |m: &str| if self.key.is_empty() { m.to_string() } else { m.replace(&self.key, "***") };
+        let (text, code) = stdout.trim_end().rsplit_once('\n').unwrap_or(("", stdout.trim()));
+        let code: u16 = code.trim().parse().unwrap_or(0);
+        if code != 200 {
+            let msg = hide(&format!("HTTP {code}: {} {}", text.trim(), stderr.trim()));
+            return Err(match code {
+                401 | 403 => CallError::Limit(msg.chars().take(400).collect()),
+                429 | 502 | 503 | 504 | 529 if is_rate(&msg) || !is_quota(&msg) => CallError::Busy(msg.chars().take(400).collect()),
+                _ => classify(&msg, status.code()),
+            });
+        }
+        let v: Value = serde_json::from_str(text.trim()).map_err(|_| CallError::Other(hide(&format!("API trả về không phải JSON: {}", text.chars().take(300).collect::<String>()))))?;
+        let answer = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
+        let u = &v["usage"];
+        let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        Ok(Reply {
+            map: as_map(answer)?,
+            input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached),
+            cache_read: cached,
+            cache_write: 0,
+            output_tokens: u["completion_tokens"].as_u64().unwrap_or(0),
+            thinking_tokens: u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0),
+            turns: 1,
+            cost_usd: 0.0,
+            ms: t0.elapsed().as_millis(),
+        })
+    }
+
+    /// Any program: `{he_thong}` = system prompt file (else the system prompt
+    /// goes first on stdin), `{model}`, `{anh}` = picture paths. Its stdout
+    /// must hold the JSON answer.
+    fn ask_lenh(&self, system: &str, user: &str, images: &[PathBuf]) -> Result<Reply, CallError> {
+        let t0 = Instant::now();
+        let sys = system_file(&self.cwd, system)?;
+        let sys_s = abs(&sys).display().to_string();
+        let pics: Vec<String> = images.iter().map(|p| abs(p).display().to_string()).collect();
+        let mut args = Vec::new();
+        let mut sys_used = false;
+        for a in self.cmd.iter().skip(1) {
+            if a == "{anh}" {
+                args.extend(pics.iter().cloned());
+                continue;
+            }
+            sys_used |= a.contains("{he_thong}");
+            args.push(a.replace("{he_thong}", &sys_s).replace("{model}", &self.model).replace("{anh}", &pics.join(" ")));
+        }
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(&args);
+        let input = if sys_used { user.to_string() } else { format!("{system}\n\n{user}") };
+        let (status, stdout, stderr) = self.run(cmd, &input, t0)?;
+        if !status.success() {
+            return Err(classify(&format!("{} {}", stdout.trim(), stderr.trim()), status.code()));
+        }
+        Ok(Reply {
+            map: as_map(&stdout)?,
+            input_tokens: 0,
+            cache_read: 0,
+            cache_write: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            turns: 1,
+            cost_usd: 0.0,
+            ms: t0.elapsed().as_millis(),
+        })
+    }
+
+    /// Start the child, feed stdin, read both pipes on threads (a full pipe
+    /// never blocks it), stop it after the time limit.
+    fn run(&self, mut cmd: Command, input: &str, t0: Instant) -> Result<(ExitStatus, String, String), CallError> {
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+        cmd.current_dir(&self.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| CallError::Other(format!("không chạy được {}: {e}", self.exe.display())))?;
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|e| CallError::Other(format!("ghi stdin: {e}")))?;
+        }
+        let mut so = child.stdout.take().unwrap();
+        let mut se = child.stderr.take().unwrap();
+        let out_t = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = so.read_to_string(&mut s);
+            s
+        });
+        let err_t = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = se.read_to_string(&mut s);
+            s
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if t0.elapsed() > self.timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CallError::Other(format!("quá {} giây", self.timeout.as_secs())));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Err(e) => return Err(CallError::Other(e.to_string())),
+            }
+        };
+        Ok((status, out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default()))
+    }
+}
+
+fn abs(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn as_map(text: &str) -> Result<serde_json::Map<String, Value>, CallError> {
+    match odt_base::jsonfix::parse_lenient(text) {
+        Ok(Value::Object(m)) => Ok(m),
+        // The start of the answer goes into the log: a refusal shows as such.
+        _ => Err(CallError::Other(format!(
+            "câu trả lời không phải JSON: {}",
+            text.trim().chars().take(200).collect::<String>().replace('\n', " ")
+        ))),
+    }
+}
+
+/// Same content = same file untouched (its text is the cached prompt prefix).
+fn write_if_changed(path: &Path, text: &str) -> Result<PathBuf, CallError> {
+    if std::fs::read_to_string(path).ok().as_deref() != Some(text) {
+        std::fs::write(path, text).map_err(|e| CallError::Other(format!("ghi {}: {e}", path.display())))?;
+    }
+    Ok(path.to_path_buf())
+}
+
+/// The system prompt in a file named by its hash: two prompts (text pages,
+/// scans) never overwrite each other between parallel calls, and the same
+/// prompt is the same file (the cached prefix).
+fn system_file(dir: &Path, text: &str) -> Result<PathBuf, CallError> {
+    let h = blake3::hash(text.as_bytes()).to_hex();
+    write_if_changed(&dir.join(format!("system-{}.md", &h[..10])), text)
+}
+
+/// A value for curl's config file: double quotes, backslash escapes.
+fn curl_q(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A path as a TOML string for `codex -c key=value`.
+fn toml_str(p: &Path) -> String {
+    let s = p.display().to_string().replace('\\', "/");
+    format!("\"{}\"", s.replace('"', "\\\""))
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= c.len() {
+                out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Words of a plan / daily quota or a login problem (long wait).
+fn is_quota(m: &str) -> bool {
+    let m = m.to_lowercase();
+    [
+        "usage limit",
+        "usage_limit",
+        "limit reached",
+        "resets",
+        "quota",
+        "per day",
+        "daily",
+        "resource_exhausted",
+        "not logged in",
+        "please run /login",
+        "codex login",
+        "invalid api key",
+        "unauthorized",
+        "authentication",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+/// A per-minute rate limit / overload (short wait), not a plan quota.
+fn is_rate(m: &str) -> bool {
+    let m = m.to_lowercase();
+    let quota = ["quota", "per day", "daily", "usage limit", "usage_limit"].iter().any(|k| m.contains(k));
+    !quota
+        && ["rate limit", "rate_limit", "too many requests", "\"code\":429", "overloaded", "529", "try again later"]
+            .iter()
+            .any(|k| m.contains(k))
+}
+
+fn classify(msg: &str, code: Option<i32>) -> CallError {
+    let short: String = msg.chars().take(400).collect();
+    if is_rate(msg) {
+        CallError::Busy(short)
+    } else if is_quota(msg) {
+        CallError::Limit(short)
+    } else {
+        CallError::Other(format!("mã thoát {code:?}: {short}"))
+    }
+}
+
+/// Used by `--thu`: no AI, the source with a marker, to test the layout free.
+pub fn mock(user: &str) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    for line in user.lines() {
+        if let Some(rest) = line.strip_prefix('[') {
+            if let Some((head, text)) = rest.split_once("] ") {
+                let key = head.split('|').next().unwrap_or("").trim_end_matches('+');
+                m.insert(key.to_string(), Value::String(fake_vi(text)));
+            }
+        }
+    }
+    m
+}
+
+/// A stand-in translation for layout tests: Vietnamese-looking letters (so a
+/// leftover original line is easy to tell apart) and about 12 % longer, like
+/// a real Vietnamese translation. Numbers and markers are kept.
+pub fn fake_vi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut n = 0;
+    for ch in text.chars() {
+        let c = match ch {
+            'a' => 'á',
+            'e' => 'ề',
+            'o' => 'ộ',
+            'u' => 'ư',
+            'i' => 'í',
+            'A' => 'Ă',
+            'E' => 'Ê',
+            'O' => 'Ơ',
+            _ => ch,
+        };
+        out.push(c);
+        if ch.is_alphabetic() {
+            n += 1;
+            if n % 8 == 0 {
+                out.push('n');
+            }
+        }
+    }
+    out
+}
+
+pub fn ensure_dir(p: &Path) -> Result<()> {
+    std::fs::create_dir_all(p).with_context(|| format!("tạo {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_known_values() {
+        assert_eq!(b64(b""), "");
+        assert_eq!(b64(b"f"), "Zg==");
+        assert_eq!(b64(b"fo"), "Zm8=");
+        assert_eq!(b64(b"foo"), "Zm9v");
+        assert_eq!(b64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn limits_are_told_apart() {
+        assert!(matches!(classify("You've hit your usage limit", Some(1)), CallError::Limit(_)));
+        assert!(matches!(classify("RESOURCE_EXHAUSTED", Some(1)), CallError::Limit(_)));
+        assert!(matches!(classify("bad json", Some(1)), CallError::Other(_)));
+        assert!(matches!(classify("429 Too Many Requests", Some(1)), CallError::Busy(_)));
+        assert!(matches!(classify("Overloaded", Some(1)), CallError::Busy(_)));
+        assert!(matches!(classify("Rate limit reached, try again in 2s", Some(1)), CallError::Busy(_)));
+        assert!(matches!(classify("Claude AI usage limit reached|1735000000", Some(1)), CallError::Limit(_)));
+        assert!(matches!(classify("You exceeded your current quota (rate limit)", Some(1)), CallError::Limit(_)));
+    }
+
+    #[test]
+    fn curl_values_are_quoted() {
+        assert_eq!(curl_q(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+    }
+}

@@ -1,0 +1,230 @@
+# ============================================================================
+#  FILE CÀI ĐẶT DỊCH SÁCH  (cau-hinh.toml)
+# ============================================================================
+#  Mỗi thư mục sách (mỗi "dự án") có một file này. DICH-SACH.bat đọc nó và
+#  chạy luôn, không hỏi gì thêm.
+#
+#  CÁCH SỬA (rất dễ):
+#   - Dòng bắt đầu bằng dấu #  là lời giải thích, máy bỏ qua.
+#   - Mỗi dòng cài đặt có dạng:   ten = giá_trị
+#       chữ  : đặt trong ngoặc kép        model = "haiku"
+#       số   : gõ số, không ngoặc         song_song = 4
+#       có/không : true (có) / false (không)
+#       danh sách: trong ngoặc vuông      tep = ["sach-1.pdf", "sach-2.pdf"]
+#   - Muốn tắt một AI: đổi  bat = true  thành  bat = false.
+#   - Muốn thêm một AI: chép nguyên một khối [[ai]] rồi sửa.
+#   - Sửa xong, lưu lại (Ctrl+S), rồi trong DICH-SACH.bat gõ  t  để KIỂM TRA:
+#     máy đọc file, báo lỗi chính tả (kèm số dòng) và gọi thử từng AI một câu
+#     ngắn, cho biết AI nào chạy được, nhanh hay chậm.
+#
+#  Không bao giờ ghi khóa API (API key) vào file này. Xem mục [[ai]] loại "api".
+# ============================================================================
+
+
+# ----------------------------------------------------------------------------
+[sach]
+# ----------------------------------------------------------------------------
+# File nào cần dịch. [] = mọi file PDF trong thư mục này.
+# Ví dụ chỉ dịch 2 cuốn:   tep = ["noi-khoa.pdf", "ngoai-khoa.pdf"]
+tep = []
+
+# Trang nào. "" = cả cuốn.  Ví dụ "1-20,35,40-42"  (áp dụng cho mọi file ở trên)
+trang = ""
+
+# Ngôn ngữ đích: "vi" = tiếng Việt.
+ngon_ngu = "vi"
+
+# Dịch cả chữ nằm trong hình (nhãn, chú thích nhỏ trong hình vẽ).
+chu_trong_hinh = false
+
+# Trang scan (không có lớp chữ): true = gửi ảnh trang cho AI đọc và dịch.
+doc_trang_scan = true
+
+# Đoạn dịch dài hơn khung gốc: gửi lại AI một lần để viết gọn (đẹp hơn, tốn thêm chút).
+viet_gon = true
+
+# Thêm trang gốc trước mỗi trang dịch trong PDF kết quả (bản song ngữ).
+song_ngu = false
+
+# Từ điển thuật ngữ (.tsv). [] = mọi file .tsv trong thư mục glossary của chương trình.
+tu_dien = []
+
+# Thư mục làm việc của chương trình (bản dịch từng đoạn, nhật ký...). Thường để nguyên.
+thu_muc_lam_viec = "work"
+
+
+# ----------------------------------------------------------------------------
+[may]
+# ----------------------------------------------------------------------------
+# Được dùng tối đa bao nhiêu % sức máy (CPU và RAM). Mặc định 80.
+# Máy tự đo RAM đang trống trước MỖI lần mở thêm một AI; vượt mức này thì đợi.
+# Muốn vừa dịch vừa làm việc khác thoải mái: hạ xuống 50–60.
+phan_tram = 80
+
+# Khoảng cách (mili giây) giữa hai lần mở thêm AI lúc mới chạy, để dịch vụ
+# không thấy một loạt yêu cầu ập tới cùng lúc (tránh bị coi là bất thường).
+gian_cach_khoi_dong_ms = 1500
+
+
+# ----------------------------------------------------------------------------
+[dich]
+# ----------------------------------------------------------------------------
+# Số ký tự chữ gốc trong một lần gọi AI (≈ 3 trang). Lớn = ít lần gọi, tiết kiệm.
+lo = 9000
+
+# true = khi sách ít trang, tự chia lô nhỏ hơn để mọi AI cùng có việc (nhanh hơn).
+lo_tu_dong = true
+
+# Một lần gọi quá số giây này thì bỏ và gửi lại.
+gioi_han_giay = 600
+
+# Cho AI "suy nghĩ" trước khi dịch: chậm hơn, tốn hơn nhiều, thường KHÔNG cần.
+suy_nghi = false
+
+# Bắt AI trả JSON đúng khuôn (chắc hơn với model yếu, tốn thêm chút).
+khuon_json = false
+
+# Giữ biến API key trong máy cho Claude/Codex/Gemini CLI (= trả tiền theo API
+# thay vì gói thuê bao). Để false nếu bạn dùng gói thuê bao.
+dung_api_key = false
+
+
+# ============================================================================
+#  CÁC AI DỊCH  —  mỗi khối [[ai]] là một "làn" dịch.
+# ============================================================================
+#  Mọi AI đang bật CHẠY CÙNG LÚC và tự chia việc: AI nào rảnh thì lấy lô kế tiếp,
+#  nên AI nhanh làm nhiều, AI chậm làm ít. Một AI báo hết hạn mức → nó nghỉ,
+#  các AI khác làm tiếp phần còn lại. Chỉ dừng khi TẤT CẢ đều hết hạn mức
+#  (phần đã dịch luôn được lưu; chạy lại là làm tiếp).
+#
+#  Các mục trong một khối [[ai]]:
+#   ten         tên tùy ý, không trùng (hiện trong nhật ký và bản dịch)
+#   loai        "claude" | "codex" | "gemini"  (AI dòng lệnh đã đăng nhập gói thuê bao)
+#               "api"     dịch vụ kiểu OpenAI (Groq, OpenRouter, Gemini API, Mistral,
+#                         Cerebras, Ollama trên máy...) — cần địa chỉ + khóa
+#               "lenh"    chương trình bất kỳ: nhận yêu cầu qua stdin, in câu trả lời
+#   bat         true = dùng, false = tắt
+#   model       tên model. "" = mặc định của chương trình đó
+#   song_song   số lần gọi cùng lúc của AI này. 0 = tự động (theo sức máy, có trần
+#               an toàn: claude 6, codex 4, gemini 3, api 1, lenh 2)
+#   moi_phut    tối đa bao nhiêu lần gọi mỗi phút. 0 = không giới hạn
+#   token_moi_phut  tối đa token mỗi phút (API miễn phí hay giới hạn cái này). 0 = không
+#   moi_ngay    tối đa lần gọi mỗi ngày, máy nhớ qua các lần chạy. 0 = không giới hạn
+#   lo_toi_da   lô lớn nhất (ký tự) AI này nhận; lô to hơn được cắt nhỏ. 0 = theo [dich] lo
+#   du_phong    true = AI dự phòng: chỉ làm khi mọi AI chính đã hết hạn mức / lỗi
+#   doc_scan    AI này có đọc ảnh trang scan không (cần model nhìn được ảnh)
+#   nghi_giay   khi AI báo HẾT HẠN MỨC: nghỉ bấy nhiêu giây rồi thử lại (lần sau gấp
+#               đôi, tối đa 3 lần). 0 = nghỉ hẳn tới hết lần chạy này.
+#               (Bị báo "quá tải / gọi nhanh quá" thì máy TỰ nghỉ ngắn rồi chạy tiếp.)
+#   chuong_trinh  đường dẫn chương trình nếu máy không tự tìm được. "" = tự tìm
+#   tai_khoan   thư mục đăng nhập RIÊNG (tài khoản thứ 2, 3… của Claude/Codex/Gemini).
+#               "" = tài khoản mặc định. Mỗi tài khoản = một khối [[ai]] với `ten` khác,
+#               cùng hàng đợi chung → tự chia việc. Đăng nhập một lần cho mỗi thư mục:
+#                 Claude: set CLAUDE_CONFIG_DIR=D:\tk\claude2 && claude   (gõ /login)
+#                 Codex : set CODEX_HOME=D:\tk\codex2 && codex login
+#               Ví dụ khối thứ hai:  ten = "claude-2"  loai = "claude"  tai_khoan = 'D:\tk\claude2'
+# ----------------------------------------------------------------------------
+
+# --- Claude Code (gói Pro/Max). Nhanh, dịch y khoa tốt. ---
+[[ai]]
+ten = "claude"
+loai = "claude"
+bat = true
+model = "haiku"          # "haiku" nhanh, rẻ hạn mức · "sonnet" hay hơn, tốn hạn mức hơn
+song_song = 0
+moi_phut = 0
+moi_ngay = 0
+du_phong = false
+doc_scan = true
+nghi_giay = 0
+
+# --- Codex CLI (tài khoản ChatGPT). Bật lên để dịch song song với Claude. ---
+[[ai]]
+ten = "codex"
+loai = "codex"
+bat = false              # đã cài + đã "codex login" thì đổi thành true
+model = ""
+song_song = 0
+moi_phut = 0
+moi_ngay = 0
+du_phong = false
+doc_scan = true
+nghi_giay = 0
+
+# --- Gemini CLI (tài khoản Google). ---
+[[ai]]
+ten = "gemini"
+loai = "gemini"
+bat = false
+model = ""
+song_song = 0
+moi_phut = 0
+moi_ngay = 0
+du_phong = false
+doc_scan = true
+nghi_giay = 0
+
+# --- API MIỄN PHÍ (ví dụ Groq). Chỉ góp một phần nhỏ, nên đặt song_song thấp. ---
+#  dia_chi : địa chỉ API kiểu OpenAI (phần trước /chat/completions). Ví dụ:
+#            Groq        https://api.groq.com/openai/v1
+#            OpenRouter  https://openrouter.ai/api/v1          (model có đuôi ":free")
+#            Gemini API  https://generativelanguage.googleapis.com/v1beta/openai
+#            Mistral     https://api.mistral.ai/v1
+#            Cerebras    https://api.cerebras.ai/v1
+#            Ollama      http://localhost:11434/v1            (chạy trên máy, không cần khóa)
+#  khoa    : TÊN của khóa (không phải khóa). Máy tìm khóa theo tên này:
+#            1) biến môi trường cùng tên, hoặc
+#            2) file  khoa-api.env  trong thư mục chương trình, mỗi dòng:  GROQ_API_KEY=gsk_xxxxx
+#            (file đó không bao giờ được đưa lên git). Ollama: để khoa = "".
+#  json    : true = yêu cầu dịch vụ trả JSON (đa số hỗ trợ; lỗi thì đổi false)
+[[ai]]
+ten = "groq"
+loai = "api"
+bat = false
+dia_chi = "https://api.groq.com/openai/v1"
+model = "llama-3.3-70b-versatile"
+khoa = "GROQ_API_KEY"
+json = true
+song_song = 1
+moi_phut = 20
+token_moi_phut = 6000
+moi_ngay = 900
+lo_toi_da = 4000
+du_phong = false
+doc_scan = false
+nghi_giay = 60
+
+# --- Gemini API miễn phí (khóa lấy ở aistudio.google.com). Đọc được ảnh scan. ---
+[[ai]]
+ten = "gemini-api"
+loai = "api"
+bat = false
+dia_chi = "https://generativelanguage.googleapis.com/v1beta/openai"
+model = "gemini-2.5-flash"
+khoa = "GEMINI_API_KEY"
+json = true
+song_song = 1
+moi_phut = 8
+moi_ngay = 200
+du_phong = true          # chỉ dùng khi các AI chính đã hết hạn mức
+doc_scan = true
+nghi_giay = 60
+
+# --- Chương trình bất kỳ (loai "lenh"): ví dụ một model chạy trên máy bằng Ollama. ---
+#  lenh : chương trình và tham số. Yêu cầu dịch được đưa vào stdin; chương trình in
+#         câu trả lời (JSON) ra màn hình. Ký hiệu thay thế trong tham số:
+#           {he_thong}  đường dẫn file chứa lời dặn hệ thống (nếu không dùng, lời dặn
+#                       được ghép vào đầu stdin)
+#           {model}     giá trị model ở trên
+#           {anh}       đường dẫn ảnh trang scan (chỉ khi doc_scan = true)
+#  Dùng được cho bất kỳ công cụ AI nào có chế độ dòng lệnh "đọc stdin, in kết quả".
+[[ai]]
+ten = "ollama-may"
+loai = "lenh"
+bat = false
+lenh = ["ollama", "run", "{model}"]
+model = "qwen2.5:14b"
+song_song = 1
+du_phong = true
+doc_scan = false
+nghi_giay = 0

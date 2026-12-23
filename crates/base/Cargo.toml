@@ -1,0 +1,19 @@
+[package]
+name = "odt-base"
+description = "PDF text extraction, typesetting and rebuild, copied from Open Document Translate 1.8.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+hayro = "0.10"
+aho-corasick = "1"
+krilla = { version = "0.8", features = ["pdf"] }
+ttf-parser = "0.25"
+unicode-normalization = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+lopdf = "0.38"
+blake3 = "1"

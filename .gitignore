@@ -1,0 +1,9 @@
+target/
+work/
+work-*/
+*.pdf
+sach/
+khoa-api.env
+target-dev/
+*.zip
+dist/

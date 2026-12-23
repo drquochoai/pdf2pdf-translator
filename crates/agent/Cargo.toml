@@ -1,0 +1,21 @@
+[package]
+name = "pdf2pdf"
+description = "PDF2PDF Translator: translate a whole PDF book into another language, same layout, using the AI CLIs on your machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pdf2pdf"
+path = "src/main.rs"
+
+[dependencies]
+odt-base = { path = "../base" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+blake3 = "1"
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+toml = "0.8"

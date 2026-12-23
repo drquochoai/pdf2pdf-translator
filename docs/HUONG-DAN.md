@@ -1,0 +1,358 @@
+# PDF2PDF Translator — Hướng dẫn từng bước
+
+Dịch sách PDF y khoa bằng **AI CLI trên máy bạn** — Claude Code (mặc định), Codex CLI hoặc Gemini CLI — dùng
+gói thuê bao đã đăng nhập, không cần API key miễn phí. AI **chỉ dịch chữ** (và đọc chữ trên trang scan);
+mọi việc khác chạy bằng Rust trên máy.
+
+```
+PDF gốc ──► [tach] Rust đọc lớp chữ: mỗi khối có id + khung + cỡ chữ + số dòng  ──► nguon.json
+                │
+                ▼
+          [dich] gom nhiều trang thành lô ~9.000 ký tự, gửi dạng gọn:
+                 "[58.3|612] healing. Less favorable…"
+                 claude -p (1 lượt, không tool, không suy nghĩ)  ──► JSON {"58.3": "lành vết…"}
+                │  Rust kiểm: đủ id? số liệu khớp? → gửi lại phần thiếu/sai
+                │  Rust dàn thử: khối nào không vừa khung gốc → gửi "viết gọn ≤ N ký tự"
+                ▼                                                   ──► ban-dich.json
+          [dung] Rust gỡ chữ gốc khỏi PDF, quét chữ sót, đặt bản dịch đúng khung ──► <tên>.vi.pdf
+```
+
+---
+
+## 1. Cài đặt (một lần)
+
+| Bước | Lệnh | Kiểm tra |
+|---|---|---|
+| 1. Rust | https://rustup.rs → cài mặc định | `cargo --version` |
+| 2. Claude Code | `npm i -g @anthropic-ai/claude-code` | `claude --version` |
+| 3. Đăng nhập | chạy `claude` một lần, chọn đăng nhập bằng tài khoản Claude (Pro/Max) | gõ thử một câu, thoát |
+| 2b. Codex (tuỳ chọn) | `npm i -g @openai/codex`, rồi `codex login` (tài khoản ChatGPT) | `codex --version` |
+| 2c. Gemini (tuỳ chọn) | `npm i -g @google/gemini-cli`, chạy `gemini` một lần để đăng nhập Google | `gemini --version` |
+| 4. Build | trong thư mục `pdf2pdf-translator`: `cargo build --release` | có file `target/release/pdf2pdf(.exe)` |
+
+> **Quan trọng:** nếu máy có biến `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `CODEX_API_KEY` / `GEMINI_API_KEY` /
+> `GOOGLE_API_KEY`, pdf2pdf **tự bỏ chúng** khi gọi AI để chắc chắn dùng gói thuê bao. Muốn trả tiền theo API
+> (hoặc Gemini chỉ đăng nhập bằng key) thì thêm `--dung-api-key`.
+
+Windows: pdf2pdf tự tìm `claude.exe` thật nằm sau `claude.cmd` của npm; `codex.exe` trong PATH hoặc
+`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`; `gemini.cmd` trong PATH. Nếu không tìm được:
+`--chuong-trinh "C:\...\claude.exe"` hoặc biến `ODT_CLAUDE` / `ODT_CODEX` / `ODT_GEMINI`.
+
+### Chọn AI
+
+| | Lệnh | Model mặc định | Ghi chú |
+|---|---|---|---|
+| Claude | `--ai claude` (mặc định) | `haiku` | `--model sonnet` cho chất lượng cao hơn |
+| Codex | `--ai codex` | model mặc định của Codex | `--model <tên>` để đổi. System prompt thay hướng dẫn riêng của Codex, tắt tool shell: ~9k token khung/lần gọi (phần lớn đọc từ cache) |
+| Gemini | `--ai gemini` | model mặc định của Gemini CLI | **chưa chạy thử thật** (máy phát triển chưa cài) — báo lỗi kèm `nhat-ky.jsonl` nếu hỏng |
+
+Bản dịch của mỗi id ghi tên AI/model trong `ban-dich.json` (`"m": "haiku"`, `"codex-mac-dinh"`…). Đổi AI giữa
+chừng được: id đã dịch thì giữ, id còn thiếu dịch bằng AI mới.
+
+Dưới đây `pdf2pdf` = `target/release/pdf2pdf` (hoặc thêm thư mục đó vào PATH).
+
+---
+
+## 2. Dịch một cuốn sách — từng bước
+
+### Bước 1 — Xem trước (không gọi AI, không tốn gì)
+
+```
+pdf2pdf tach "sach.pdf"
+```
+
+In ra: số trang có lớp chữ, trang scan (AI đọc qua ảnh, 1 lần gọi/trang), số đoạn, số ký tự, **số lần gọi và
+token ước tính**.
+Ví dụ cuốn 268 trang: 2.277 đoạn, 405k ký tự, 46 lần gọi.
+
+### Bước 2 — Thử bố cục miễn phí
+
+```
+pdf2pdf dich "sach.pdf" --trang 20-25 --thu
+pdf2pdf xem  "sach.pdf" --trang 20-25
+```
+
+`--thu` không gọi AI: bản dịch giả = chữ gốc đổi nguyên âm thành có dấu (á, ề, ộ, ư…) và dài hơn ~12 % như tiếng
+Việt thật — chữ gốc sót lại nhìn là thấy ngay. Thêm `--thu-muc work-thu` để bản dịch giả không lẫn vào bản
+thật. Trang scan bị bỏ qua khi thử (đọc ảnh cần AI thật). Mở `work/<sách>/xem/trang-XXXX-dich.png` cạnh
+`…-goc.png`: chữ gốc phải biến mất, chữ mới nằm đúng chỗ. Nếu trang thử đã lỗi bố cục thì dịch thật cũng lỗi.
+
+### Bước 3 — Dịch thật vài trang
+
+```
+pdf2pdf dich "sach.pdf" --trang 21-22
+pdf2pdf xem  "sach.pdf" --trang 21-22
+```
+
+Đọc kết quả, xem `nhat-ky.jsonl` (mục 4). Muốn chất lượng cao hơn: `--model sonnet` (chậm hơn, tốn hạn mức hơn).
+
+### Bước 4 — Cả cuốn
+
+```
+pdf2pdf dich "sach.pdf"
+```
+
+- Chạy lại **đúng lệnh này** bất cứ lúc nào: chỉ dịch các id chưa có. Hết hạn mức Claude → chương trình tự
+  dừng êm, giữ phần đã dịch, báo chạy lại sau.
+- `--song-song 2` (mặc định): số lần gọi cùng lúc. Gói Pro nên để 1–2; Max có thể 3–4.
+- `--lo 9000`: ký tự mỗi lần gọi. Lớn hơn = ít lần gọi (ít token khung) nhưng mỗi lần lâu hơn.
+
+### Bước 5 — Dựng lại PDF không cần AI
+
+```
+pdf2pdf dung "sach.pdf"                 # sau khi sửa từ điển, sửa tay ban-dich.json…
+pdf2pdf dung "sach.pdf" --song-ngu      # thêm trang gốc trước mỗi trang dịch
+```
+
+Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3,5`) → file riêng
+`work/<sách>/<tên>.vi.trang-1,3,5.pdf`; file cả quyển không bao giờ bị ghi đè.
+
+### Tùy chọn khác
+
+| Tùy chọn | Ý nghĩa |
+|---|---|
+| `--trang 1-20,35` | chỉ các trang này (1-based) |
+| `--ai claude\|codex\|gemini` | AI dùng để dịch (mặc định claude) |
+| `--model <tên>` | model; Claude mặc định `haiku`, Codex/Gemini mặc định của CLI |
+| `--chuong-trinh <đường dẫn>` | chỉ chỗ claude.exe / codex / gemini nếu không tự tìm được |
+| `--khong-scan` | bỏ qua trang scan (mặc định AI đọc ảnh rồi dựng trang mới) |
+| `--tu-dien a.tsv` | từ điển thuật ngữ (lặp lại được). Mặc định: mọi `.tsv` trong `./glossary` |
+| `--chu-trong-hinh` | dịch cả chữ trong hình (nhãn, tiêu đề cột bảng bị nhận là hình) |
+| `--khong-rut-gon` | bỏ lượt viết gọn |
+| `--suy-nghi` | cho model suy nghĩ trước khi dịch (tốn thêm ~2–3 lần token ra; thường không cần) |
+| `--khuon-json` | bắt JSON đúng khuôn (Claude `--json-schema`, Codex `--output-schema`; chắc hơn, tốn thêm token) |
+| `--khong-dung` | chỉ dịch, chưa dựng PDF |
+| `--cau-hinh cau-hinh.toml` | dùng file cài đặt (nhiều AI, giới hạn máy, cỡ lô…) thay cho `--ai/--model/--song-song/--lo` — xem mục 9 |
+| `--thu-muc work` | thư mục làm việc |
+
+---
+
+## 3. Thư mục làm việc `work/<tên-sách>-<mã>/`
+
+| File | Nội dung |
+|---|---|
+| `nguon.json` | mọi khối của mọi trang: `id`, `kind`, `text`, `rect` (khung pt), `size`, `lines`, `bold`, `align`, `cont`… **Đây là nơi "id lưu thông số"** — AI không bao giờ thấy những thứ này. |
+| `ban-dich.json` | `{"58.3": {"t": "bản dịch", "m": "haiku", "g": true}}` — `g` = đã viết gọn một lần. Sửa tay được, rồi `dung`. |
+| `tra-loi/lo-XXXXX-N.json` | câu trả lời thô của từng lần gọi (N = lần thử); `scan-XXXX.json` cho trang scan |
+| `nguon-scan.json` | trang scan do AI đọc: mỗi khối id `<trang>.s<n>`, `bbox` (phần nghìn trang), `kind`, `size`, `lines`, `bold`, `sans`, `text` gốc. Bản dịch nằm trong `ban-dich.json` cùng id. Xoá một trang ở đây = đọc lại trang đó. |
+| `anh-scan/` | ảnh PNG 150 dpi của trang scan đã gửi cho AI |
+| `nhat-ky.jsonl` | nhật ký, mỗi dòng một sự kiện |
+| `xem/` | ảnh PNG của lệnh `xem` |
+| `work/.ai-trong/<tên AI>/` | thư mục rỗng mỗi AI chạy trong đó (không có CLAUDE.md/AGENTS.md, không cài đặt dự án); Codex/Gemini/lệnh lưu `system-<băm>.md` ở đây |
+| `work/han-muc-ngay.json` | số lần gọi hôm nay của từng AI (cho `moi_ngay`) |
+| `work/du-an-truoc.txt` | file cài đặt của dự án dùng gần nhất (để chép sang dự án mới) |
+
+---
+
+## 4. Đọc nhật ký `nhat-ky.jsonl`
+
+| `su_kien` | Khi nào | Trường đáng xem |
+|---|---|---|
+| `bat_dau` | đầu lượt dịch | `model`, `doan`, `ky_tu`, `lo` (số lần gọi) |
+| `lo` | mỗi lần gọi xong | `ai` (AI nào dịch), `nhan`/`doan`, `gui_lai`, `in`, `cache_doc`, `cache_ghi`, `out`, `nghi` (token suy nghĩ, phải = 0), `ms` |
+| `lech_so` | bản dịch vẫn lệch số sau khi gửi lại | `key`, `lech` (thiếu/thừa). **Đọc lại đoạn này.** |
+| `bo_qua` | id không dịch được sau 3 lần | `keys` — trang đó giữ chữ gốc |
+| `loi` | lỗi một lần gọi (sẽ thử lại) | `loi` |
+| `het_han_muc` | Claude báo hết hạn mức / chưa đăng nhập | chạy lại sau |
+| `lo_rut_gon`, `rut_gon` | lượt viết gọn | `truoc` → `sau` ký tự, `gioi_han` |
+| `xoa_them` | quét thêm dòng chữ gốc sót | `trang`, `dong` |
+| `tran_chu` | khối vẫn không vừa khi dựng | `trang`, `khoi`, `co_chu`/`co_goc` |
+| `thong_ke`, `ai_tong_ket`, `dung_pdf`, `ket_thuc` | tổng kết | token tổng, từng AI: số lần gọi / lỗi / giây trung bình / lý do ngừng, số trang, file kết quả |
+
+---
+
+## 5. Kiểm tra tự động (Rust, không tốn token)
+
+1. **Đủ id**: id thiếu trong câu trả lời → gửi lại riêng (tối đa 2 lần).
+2. **Số liệu**: so mọi số của bản gốc và bản dịch (`0.5` = `0,5`, `1,000` = `1.000`). Lệch → gửi lại kèm nhắc;
+   vẫn lệch → giữ và ghi `lech_so`. Ví dụ thật: bắt được AI bỏ trích dẫn `[2]`.
+3. **Vừa khung** (ý "ép đúng số ký tự"): Rust dàn thử từng khối. Khối nào cần **nhiều dòng hơn bản gốc**, phải
+   thu nhỏ dưới 95 % cỡ gốc, hoặc tràn → gửi "viết gọn ≤ N ký tự" (N tính từ số dòng/cỡ chữ). Luật an toàn:
+   chỉ đoạn dài (≥ 40 ký tự hoặc ≥ 2 dòng), cắt tối đa 25 %, **mỗi đoạn một lần**, không bao giờ đầu/chân
+   trang, không chấp nhận bản ngắn hơn mà lệch số tệ hơn.
+4. **Chữ đè chữ** — hai nguyên nhân đã sửa:
+   - *Chữ gốc sót*: lớp chữ (hayro) và content stream (lopdf) do hai bộ đọc khác nhau, `snap` có thể bỏ sót
+     dòng. `sweep` xóa thêm mọi dòng gốc có giữa chiều cao chữ nằm trong khung của một khối đã dịch (`xoa_them`).
+   - *Đẩy khối xuống*: khi bản dịch dài hơn, `compose::flow` đẩy các khối bên dưới xuống. Trước đây nó không
+     "thấy" chữ gốc được giữ lại (số trong bảng, nhãn hình) → đè lên. Nay mọi khối gốc được giữ là **vật cản**;
+     và `flow` tính cả giãn ngang như lúc dàn thật (tiêu đề 1 dòng không còn bị tính thành 2 dòng).
+5. **Bảng**: ô cùng cỡ gốc được thống nhất cỡ chữ từ 2 ô trở lên; ô có thể giãn sang phải tới cột kế.
+
+Gỡ lỗi một trang: `ODT_DEBUG_PAGE=58 pdf2pdf dung "sach.pdf" --trang 58` in từng khối:
+khung gốc, vị trí dàn, cỡ chữ/cỡ gốc, số dòng/số dòng gốc, tràn hay không.
+
+---
+
+## 6. Token — vì sao rẻ
+
+Đo thật trên Claude Haiku (gói thuê bao, sách Dialysis Access Cases):
+
+| Cấu hình | 2 trang (5.233 ký tự): token ra | thời gian |
+|---|---|---|
+| mặc định của CLI (có suy nghĩ, `--json-schema`) | 9.393 (6.703 là suy nghĩ) | 35 s |
+| **pdf2pdf** (tắt suy nghĩ, JSON dạng chữ) | **3.091** (0 suy nghĩ) | **14,5 s** |
+
+Bảng 3 trang, 94 ô: 11.060 → 3.253 token ra, 32,6 s → 13,7 s.
+
+Cách làm:
+- **Gọi độc lập, không giữ phiên.** Giữ một phiên chạy liên tục nghe có vẻ tiết kiệm nhưng *tốn hơn*: mỗi lượt
+  mới phải mang theo toàn bộ các lô trước.
+- **Prompt cache.** System prompt dài (~4k token: luật dịch, văn phong, ví dụ) giống hệt mọi lần → lần đầu ghi
+  cache, các lần sau trong 1 giờ chỉ *đọc* cache (`cache_doc` trong nhật ký), rẻ hơn nhiều. Phần khung CLI
+  ~1,2k token cũng nằm trong cache đó.
+- **Tắt suy nghĩ** (`CLAUDE_CODE_DISABLE_THINKING=1`, `--effort low`, `alwaysThinkingEnabled:false`):
+  dịch không cần suy luận ẩn; giảm ~65 % token ra.
+- **Định dạng gọn**: `[58.3|612] chữ` thay cho JSON có khung, cỡ chữ… Chỉ id + loại + số ký tự.
+- **Lô lớn** (~9.000 ký tự ≈ 3–4 trang) → phần khung cố định chỉ vài phần trăm.
+- **Không tool, không MCP, không CLAUDE.md, không ngày giờ** trong prompt (ngày đổi mỗi ngày sẽ phá cache).
+
+Ước tính cả cuốn 268 trang: ~46 lần gọi, ~260k token ra; 2 song song ≈ 10–15 phút.
+
+---
+
+## 7. Lỗi thường gặp
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| `không tìm thấy Claude Code / Codex / Gemini` | cài + đăng nhập (mục 1), hoặc `--chuong-trinh <đường dẫn>` |
+| `hết hạn mức` | chờ hạn mức hồi (gói Pro/Max tính theo cửa sổ vài giờ), chạy lại đúng lệnh |
+| nhiều `lech_so` | đọc các đoạn đó trong `ban-dich.json`, sửa tay, `dung`; hoặc thử `--model sonnet` |
+| trang giữ nguyên tiếng Anh | `bo_qua` trong nhật ký; trang scan: xem dòng `scan` (khối = 0 → AI không đọc được ảnh) |
+| vài ô/đoạn tiếng Anh sau khi cập nhật | bộ tách mới cắt trang khác đi, id đó đổi chữ gốc → chạy lại `dich` để dịch phần đổi |
+| tiêu đề cột bảng chưa dịch | bộ tách nhận nó là chữ trong hình → `--chu-trong-hinh` |
+| còn chữ đè | `ODT_DEBUG_PAGE=<n> … dung` + ảnh `xem`; gửi trang đó kèm `nhat-ky.jsonl` |
+
+---
+
+## 8. Giới hạn hiện tại và lộ trình
+
+**Giai đoạn 1 (đã xong):** Claude Code, tách/chia lô/kiểm số/viết gọn/quét chữ sót/vật cản, dựng PDF, nhật ký.
+
+**Đã xong thêm:** Codex CLI và Gemini CLI (`--ai`); trang scan đọc bằng AI qua ảnh rồi dựng trang mới sạch
+(trang trắng + hình gốc cắt từ scan + chữ dịch); bố cục: phông Tinos (cùng bề rộng Times), nhận chữ đậm/không
+chân từ tên phông, tách dòng ngắt cứng (danh sách tên), đường kẻ (chân trang, bảng) thành vật cản, tách ô bảng
+dính nhau, ô bảng chỉ giãn trong hàng của nó, tiêu đề không căn đều hai bên.
+
+**Giai đoạn 2 — Bảng (việc lớn nhất còn lại).** Hiện bảng được tách thành từng ô rời bởi `pdftext`; có lúc hai
+ô dính nhau ("Internal Jugular VeinNo"), tiêu đề cột bị nhận là chữ trong hình, ô hẹp phải thu nhỏ.
+Thiết kế:
+1. Module `table.rs`: gom ô thành bảng theo lưới (hàng = cùng đường chân chữ ±1,5 pt; cột = cụm toạ độ x
+   trái), tách ô dính bằng khoảng cách glyph, kéo cả tiêu đề cột vào bảng.
+2. Bề rộng mỗi cột = từ mép trái cột tới mép trái cột kế − khoảng đệm (không phải bề rộng chữ gốc).
+3. Gửi bảng cho AI theo hàng (`[t1.r3.c2|N] …`) để có ngữ cảnh; ngân sách ký tự mỗi ô = bề rộng cột ÷ bề rộng
+   ký tự trung bình ở cỡ gốc.
+4. Một cỡ chữ cho cả bảng = cỡ lớn nhất mà **mọi** ô vừa cột; ô nào kéo cả bảng nhỏ dưới 90 % → viết gọn ô đó.
+5. Căn đường chân chữ theo hàng gốc (hiện các cột có thể lệch nhau 1–2 pt).
+
+**Giai đoạn 3:** chạy thử thật Gemini CLI; nghiêng; OCR thuần Rust làm phương án không cần AI cho trang scan.
+
+
+---
+
+## 9. File cài đặt và chạy nhiều AI song song
+
+### 9.1 File `cau-hinh.toml` — mỗi dự án một file
+
+Một **dự án** = một thư mục sách. File cài đặt nằm ngay trong đó: `sach/cau-hinh.toml`. Mẫu có giải thích
+từng dòng: [`cau-hinh.mau.toml`](../cau-hinh.mau.toml). File gồm 4 phần:
+
+| Phần | Nội dung |
+|---|---|
+| `[sach]` | file nào (`tep`), trang nào (`trang`), ngôn ngữ, chữ trong hình, trang scan, viết gọn, song ngữ, từ điển |
+| `[may]` | `phan_tram` — dùng tối đa bao nhiêu % CPU/RAM (mặc định **80**); khoảng cách khởi động |
+| `[dich]` | cỡ lô, tự chia lô nhỏ khi ít trang, giới hạn giây, suy nghĩ, khuôn JSON |
+| `[[ai]]` (nhiều khối) | mỗi khối một AI: loại, model, song song, giới hạn/phút/ngày, dự phòng… |
+
+Mọi mục đều có mặc định: file rỗng = Claude, 80 % máy. Gõ sai tên mục → báo lỗi kèm **số dòng** (không bỏ qua
+lặng lẽ). Notepad lưu UTF-8 có BOM cũng đọc được.
+
+Lệnh:
+
+```
+pdf2pdf cau-hinh sach                       # xem tóm tắt (chưa có thì tạo từ mẫu)
+pdf2pdf cau-hinh sach-2 --tu truoc          # dự án mới, chép cài đặt của dự án dùng gần nhất
+pdf2pdf cau-hinh sach-2 --tu sach           # chép từ thư mục sách khác (hoặc một file .toml)
+pdf2pdf kiem-tra sach                       # kiểm file + máy + gọi thử từng AI một câu (tốn rất ít)
+pdf2pdf kiem-tra sach --khong-goi           # chỉ kiểm file, chương trình, khóa — không gọi AI
+pdf2pdf sach sach                           # dịch mọi sách theo file cài đặt (DICH-SACH.bat gọi lệnh này)
+pdf2pdf sach sach --thu                     # thử bố cục, không AI
+pdf2pdf dich x.pdf --trang 1-5 --cau-hinh sach/cau-hinh.toml
+```
+
+`kiem-tra` in **PASS/FAIL** cho từng AI: tìm thấy chương trình chưa, có khóa chưa, gọi thử một tiêu đề + một câu
+có liều thuốc và trích dẫn — kiểm đủ id, đã dịch, **không lệch số** — kèm số giây và token. AI nào nhanh nhất
+được nêu tên.
+
+### 9.2 Nhiều AI cùng dịch một cuốn
+
+```
+              ┌─ claude × 6 ─┐
+lô 1..N  ──►  ├─ codex  × 4 ─┤  ──► ban-dich.json (mỗi id ghi AI đã dịch: "m")
+(hàng đợi     ├─ groq   × 1 ─┤
+ chung)       └─ gemini-api (dự phòng) ─┘
+```
+
+- Mọi AI đang bật lấy lô từ **một hàng đợi chung**: AI nhanh tự làm nhiều hơn, không cần chia trang bằng tay.
+- Mỗi AI có giới hạn riêng: `song_song`, `moi_phut`, `token_moi_phut`, `moi_ngay` (nhớ qua các lần chạy trong
+  `work/han-muc-ngay.json`), `lo_toi_da` (lô to hơn được cắt, phần còn lại trả về hàng đợi).
+- **Quá tải / gọi nhanh quá** (HTTP 429, "rate limit", "overloaded"): AI đó nghỉ 20 s, 40 s, 80 s… (tối đa 5 phút),
+  lô trả về hàng đợi cho AI khác. 6 lần liên tiếp → ngừng AI đó.
+- **Hết hạn mức** (usage limit, quota, chưa đăng nhập): `nghi_giay = 0` (mặc định cho CLI) → ngừng AI đó tới hết
+  lần chạy; `nghi_giay = 60` (mặc định cho API) → nghỉ 60, 120, 240 s rồi thử lại, sau 3 lần thì ngừng.
+- **Lỗi thường** 4 lần liên tiếp (sai model, chương trình hỏng) → ngừng AI đó, lô sang AI khác.
+- `du_phong = true`: AI chỉ làm khi mọi AI chính đều đang nghỉ/ngừng — hợp với API miễn phí ít hạn mức.
+- Chỉ dừng khi **mọi** AI đều ngừng; phần đã dịch luôn được lưu, chạy lại là làm tiếp.
+- Trang scan chỉ gửi cho AI có `doc_scan = true` (cần model đọc được ảnh). Lượt viết gọn cũng chia cho mọi AI.
+- `song_song = 0` = tự động: trần an toàn theo loại (claude 6, codex 4, gemini 3, api 1, lenh 2), không quá
+  số tiến trình máy cho phép. Muốn đẩy hơn thì ghi số cụ thể.
+- Khởi động **dần**: mỗi `gian_cach_khoi_dong_ms` (1,5 s) mới mở thêm một lần gọi, và giữa hai lần mở bất kỳ luôn
+  cách ≥ 0,4 s — dịch vụ không thấy một loạt yêu cầu ập tới cùng lúc.
+
+Chất lượng: system prompt, từ điển (`glossary/`) và bước thống nhất thuật ngữ khi dựng PDF giống nhau cho mọi AI,
+nên văn phong khá đều. Model yếu (API miễn phí nhỏ) dịch kém hơn → để `du_phong = true` hoặc `song_song = 1`.
+Bị lệch số vẫn được bắt và gửi lại như cũ (lần gửi lại có thể rơi vào AI khác).
+
+**Nhiều tài khoản** (2 gói Claude, 3 tài khoản ChatGPT…): mỗi tài khoản là một khối `[[ai]]` riêng, `ten` khác
+nhau, thêm `tai_khoan = 'D:\tk\claude2'` (thư mục đăng nhập riêng). Các khối cùng lấy lô từ hàng đợi chung nên tự
+chia đều; tài khoản nào hết hạn mức thì ngừng riêng tài khoản đó, các tài khoản khác chạy tiếp. Đăng nhập một lần
+cho mỗi thư mục (cmd):
+
+```
+mkdir D:\tk\claude2 && set CLAUDE_CONFIG_DIR=D:\tk\claude2 && claude      (rồi gõ /login, chọn tài khoản 2)
+mkdir D:\tk\codex2  && set CODEX_HOME=D:\tk\codex2 && codex login
+```
+
+pdf2pdf đặt `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GEMINI_CLI_HOME` cho tiến trình con của khối đó. Thư mục chưa
+có → `kiem-tra` báo lỗi kèm lệnh đăng nhập.
+
+### 9.3 Giới hạn sức máy (`[may] phan_tram`)
+
+AI chạy trên mạng; trên máy mỗi lần gọi là một tiến trình CLI (Claude Code / Gemini CLI là chương trình Node,
+vài trăm MB; Codex ~150 MB; API qua `curl` ~20 MB). Trước **mỗi** lần mở thêm, pdf2pdf đo RAM đang dùng + phần
+vừa mở chưa kịp hiện, và tải CPU; vượt `phan_tram` thì đợi. Số tiến trình tối đa = số luồng CPU × `phan_tram`.
+Luôn cho ít nhất một lần gọi chạy (không bao giờ kẹt). Dòng đầu khi chạy in con số đo được, ví dụ:
+`Máy: 24 luồng CPU, RAM 59.6 GB (đang trống 35.0 GB) → dùng tối đa 47.7 GB. Giới hạn 80% → tối đa 19 tiến trình AI cùng lúc.`
+
+### 9.4 API (miễn phí hoặc trả tiền) — `loai = "api"`
+
+Dịch vụ nói chuẩn OpenAI `POST <dia_chi>/chat/completions`: Groq, OpenRouter (model `…:free`), Gemini API
+(`…/v1beta/openai`), Mistral, Cerebras, Ollama trên máy (`http://localhost:11434/v1`, không cần khóa)…
+
+- **Khóa không bao giờ ghi trong `cau-hinh.toml`.** Mục `khoa` là *tên* khóa; giá trị lấy từ biến môi trường cùng
+  tên, hoặc file `khoa-api.env` ở thư mục chương trình (đã có trong `.gitignore`):
+  ```
+  GROQ_API_KEY=gsk_...
+  GEMINI_API_KEY=AIza...
+  ```
+- Khóa chuyển cho `curl` qua stdin (không nằm trên dòng lệnh, không ghi ra file); lỗi trả về được che `***`.
+- API miễn phí hay giới hạn token/phút và lần gọi/ngày: đặt `token_moi_phut`, `moi_ngay`, `lo_toi_da` theo trang
+  giới hạn của dịch vụ. Không có prompt cache → mỗi lần gọi mang ~4k token system prompt.
+- `json = true` gửi `response_format: json_object`; dịch vụ không hỗ trợ thì đổi `false` (câu trả lời vẫn được
+  đọc mềm dẻo).
+
+### 9.5 Chương trình bất kỳ — `loai = "lenh"`
+
+Cho mọi công cụ AI có chế độ dòng lệnh "đọc yêu cầu từ stdin, in kết quả": `lenh = ["chương trình", "tham số"…]`.
+Ký hiệu thay thế: `{he_thong}` (file lời dặn hệ thống; không dùng thì lời dặn được ghép đầu stdin), `{model}`,
+`{anh}` (ảnh trang scan). Kết quả phải chứa JSON `{"id": "bản dịch"}`. Công cụ chỉ có giao diện đồ họa (không có
+chế độ dòng lệnh) thì không gắn được. Gắn xong luôn chạy `kiem-tra` để xem nó PASS chưa.

@@ -1,0 +1,1 @@
+Tinos-Regular.ttf, Tinos-Bold.ttf: Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos), SIL Open Font License 1.1 (same text as OFL.txt). Metric-compatible with Times New Roman, so a translation set in it takes the width the original took.

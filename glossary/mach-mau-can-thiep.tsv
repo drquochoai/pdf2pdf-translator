@@ -1,0 +1,31 @@
+# TRẠNG THÁI: CHỜ BÁC SĨ DUYỆT. Bộ đề xuất ban đầu; sửa theo chuẩn của khoa rồi đổi dòng này thành
+# "ĐÃ DUYỆT <ngày> <người duyệt>". Cột 1: thuật ngữ tiếng Việt. Cột 2: các từ gốc (mọi ngôn ngữ), cách nhau bởi |.
+vi	nguồn	ghi chú	chuyên khoa
+bóc tách động mạch chủ	aortic dissection		mạch máu
+lòng thật	true lumen		mạch máu
+lòng giả	false lumen		mạch máu
+vết rách đầu vào	entry tear		mạch máu
+vết rách tái nhập	re-entry tear		mạch máu
+thiếu tưới máu	malperfusion		mạch máu
+phình động mạch	aneurysm		mạch máu
+phình động mạch chủ bụng	abdominal aortic aneurysm | AAA		mạch máu
+phình động mạch chủ ngực	thoracic aortic aneurysm		mạch máu
+stent graft (ống ghép có stent)	stent graft	kèm giải thích trong ngoặc ở lần đầu	mạch máu can thiệp
+endoleak	endoleak	giữ nguyên; lần đầu giải thích là rò máu vào túi phình sau đặt stent graft	mạch máu can thiệp
+EVAR	EVAR	giữ chữ viết tắt	mạch máu can thiệp
+TEVAR	TEVAR	giữ chữ viết tắt	mạch máu can thiệp
+vùng neo (landing zone)	landing zone	kèm tiếng Anh lần đầu	mạch máu can thiệp
+sheath (ống mở đường)	sheath	kèm giải thích trong ngoặc ở lần đầu	mạch máu can thiệp
+dây dẫn	guidewire		mạch máu can thiệp
+ống thông	catheter		mạch máu can thiệp
+nong mạch bằng bóng	balloon angioplasty		mạch máu can thiệp
+nong mạch	angioplasty		mạch máu can thiệp
+xơ vữa động mạch	atherosclerosis		mạch máu
+đau cách hồi	intermittent claudication | claudication		mạch máu
+thiếu máu chi trầm trọng	critical limb ischemia | critical limb ischaemia		mạch máu
+thiếu máu mạn tính đe dọa chi (CLTI)	chronic limb-threatening ischemia | CLTI	kèm chữ viết tắt	mạch máu
+chỉ số cổ chân – cánh tay (ABI)	ankle-brachial index | ankle brachial index | ABI	kèm chữ viết tắt	mạch máu
+huyết khối tĩnh mạch sâu	deep vein thrombosis | deep venous thrombosis | DVT		mạch máu
+thuyên tắc phổi	pulmonary embolism | PE		mạch máu
+phẫu thuật bóc nội mạc động mạch cảnh	carotid endarterectomy		mạch máu
+thông động – tĩnh mạch	arteriovenous fistula | AV fistula | AVF		mạch máu

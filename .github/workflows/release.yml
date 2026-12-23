@@ -1,0 +1,36 @@
+# A tag v* (pushed by DANG-GITHUB.bat) → test, build, zip for Windows, publish a GitHub Release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          $name = "pdf2pdf-translator-$v-windows"
+          $d = "dist/$name"
+          New-Item -ItemType Directory -Force "$d/sach", "$d/scripts" | Out-Null
+          Copy-Item target/release/pdf2pdf.exe $d/
+          Copy-Item DICH-SACH.bat, README.md, HUONG-DAN-NHANH.md, cau-hinh.mau.toml, LICENSE-MIT, LICENSE-APACHE $d/
+          Copy-Item scripts/dich-sach.ps1 "$d/scripts/"
+          Copy-Item glossary, docs -Destination $d -Recurse
+          Set-Content "$d/sach/BO-SACH-PDF-VAO-DAY.txt" "Chép file PDF cần dịch vào thư mục này, rồi bấm đúp DICH-SACH.bat." -Encoding utf8
+          Compress-Archive -Path $d -DestinationPath "dist/$name.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
