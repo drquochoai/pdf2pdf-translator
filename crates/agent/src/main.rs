@@ -9,6 +9,7 @@
 mod check;
 mod claude;
 mod config;
+mod hoso;
 mod pool;
 mod scan;
 mod sys;
@@ -185,7 +186,7 @@ struct SrcPage {
 }
 
 /// Bump when what `extract` saves changes: an older `nguon.json` is read again.
-const SOURCE_VERSION: u32 = 6;
+const SOURCE_VERSION: u32 = 11;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Source {
@@ -204,6 +205,10 @@ struct Source {
     /// Glyphs seen in sans / serif faces (to decide `sans` over all pages).
     #[serde(default)]
     face_chars: [u64; 2],
+    /// odt-agent: `Profile::key` of the book profile the pages were read with
+    /// (another profile: the pages are read again).
+    #[serde(default)]
+    profile: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -224,9 +229,11 @@ fn src_hash(text: &str) -> String {
     blake3::hash(text.trim().as_bytes()).to_hex()[..10].to_string()
 }
 
-/// The saved translation of `key`, if it still belongs to `text`.
+/// The saved translation of `key`, if it still belongs to `text` (and its
+/// length fits it: an answer the AI filed under the wrong key is not printed,
+/// it is translated again).
 fn done_for<'a>(done: &'a BTreeMap<String, Done>, key: &str, text: &str) -> Option<&'a Done> {
-    done.get(key).filter(|d| d.s == src_hash(text))
+    done.get(key).filter(|d| d.s == src_hash(text) && length_odd(text, &d.t).is_none())
 }
 
 /// Paths of one book's working folder.
@@ -341,18 +348,43 @@ fn out_name(stem: &str, lang: &str, pages: &[usize], total: usize) -> String {
 
 // ---------- 1. extract ----------
 
-fn extract(book: &Book, c: &Common, pct: u32) -> Result<Source> {
+/// AI check of the book profile: the pool and how many sample pages.
+type ProfileAi<'a> = Option<(&'a Pool, usize, &'a Log)>;
+
+/// The book profile (see `hoso.rs`): saved one, or built now; checked by the
+/// AI when `ai` is given and it was not checked yet.
+fn book_profile(book: &Book, total: usize, ai: ProfileAi) -> Result<odt_base::profile::Profile> {
+    let (mut prof, built) = hoso::load_or_build(&book.bytes, &book.dir, &book.doc, total)?;
+    if let (Some((pool, n, log)), None) = (ai, &prof.ai) {
+        if !built {
+            // The sample lines are not saved: measure again (about a second).
+            let _ = std::fs::remove_file(book.p(hoso::FILE));
+            prof = hoso::load_or_build(&book.bytes, &book.dir, &book.doc, total)?.0;
+        }
+        hoso::ai_check(&mut prof, book.bytes.clone(), &book.dir, pool, n, log);
+        hoso::save(&prof, &book.dir)?;
+        eprintln!("{}", prof.describe());
+    } else if built {
+        eprintln!("{}", prof.describe());
+    }
+    Ok(prof)
+}
+
+fn extract(book: &Book, c: &Common, pct: u32, ai: ProfileAi) -> Result<Source> {
     let path = book.p("nguon.json");
     let total = render::page_count(&book.bytes)?;
+    let prof = book_profile(book, total, ai)?;
+    let key = prof.key();
     let mut src: Source = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(|s: &Source| s.doc == book.doc && s.v == SOURCE_VERSION)
+        .filter(|s: &Source| s.doc == book.doc && s.v == SOURCE_VERSION && s.profile == key)
         .unwrap_or_else(|| Source {
             v: SOURCE_VERSION,
             doc: book.doc.clone(),
             file: c.pdf.display().to_string(),
             total_pages: total,
+            profile: key.clone(),
             ..Default::default()
         });
     let have: HashSet<usize> = src
@@ -366,19 +398,69 @@ fn extract(book: &Book, c: &Common, pct: u32) -> Result<Source> {
         .filter(|p| !have.contains(&(p + 1)))
         .collect();
     if !want.is_empty() {
-        extract_pages(book, &want, total, pct, &mut src, &path)?;
+        extract_pages(book, &want, total, pct, &mut src, &path, &prof)?;
     }
     src.pages.sort_by_key(|p| p.page);
     src.no_text.sort_unstable();
     src.sans = src.face_chars[0] > src.face_chars[1];
     write_atomic(&path, &serde_json::to_vec(&src)?)?;
+    let moved = adopt_moved(book, &src)?;
+    if moved > 0 {
+        eprintln!("Dùng lại {moved} bản dịch cũ có chữ gốc y hệt (cùng trang, chỉ đổi số thứ tự khối).");
+    }
     Ok(src)
+}
+
+/// odt-agent: a newer reader can number a page's blocks differently (a page
+/// now read as two columns): a header, a caption, a label keep their text
+/// but get another id. Their saved translation is carried to the new id when
+/// the source text is the same (same hash) on the same page, so only text that
+/// really changed goes to the AI again.
+fn adopt_moved(book: &Book, src: &Source) -> Result<usize> {
+    let mut done = load_done(book);
+    if done.is_empty() {
+        return Ok(0);
+    }
+    let mut by_page: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    for (k, d) in &done {
+        let Some(page) = k.split_once('.').and_then(|(p, _)| p.parse::<usize>().ok()) else { continue };
+        if !d.s.is_empty() {
+            by_page.entry(page).or_default().entry(d.s.clone()).or_insert_with(|| k.clone());
+        }
+    }
+    let mut add: Vec<(String, Done)> = Vec::new();
+    for pg in &src.pages {
+        let Some(old) = by_page.get(&pg.page) else { continue };
+        for b in &pg.blocks {
+            let key = format!("{}.{}", pg.page, b.id);
+            if done_for(&done, &key, &b.text).is_some() {
+                continue;
+            }
+            if let Some(d) = old.get(&src_hash(&b.text)).and_then(|k| done.get(k)) {
+                add.push((key, d.clone()));
+            }
+        }
+    }
+    let n = add.len();
+    if n > 0 {
+        done.extend(add);
+        write_atomic(&book.p("ban-dich.json"), &serde_json::to_vec(&done)?)?;
+    }
+    Ok(n)
 }
 
 /// The text layer of `want` (0-based) into `src`: several threads, each parses
 /// the PDF once and takes pages from a shared counter; progress is saved
 /// every few hundred pages (a stop keeps what was read).
-fn extract_pages(book: &Book, want: &[usize], total: usize, pct: u32, src: &mut Source, path: &Path) -> Result<()> {
+fn extract_pages(
+    book: &Book,
+    want: &[usize],
+    total: usize,
+    pct: u32,
+    src: &mut Source,
+    path: &Path,
+    prof: &odt_base::profile::Profile,
+) -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // Each thread holds its own text-layer reader (a copy of the file plus
     // caches); stay inside the machine share like the AI processes do.
@@ -398,7 +480,7 @@ fn extract_pages(book: &Book, want: &[usize], total: usize, pct: u32, src: &mut 
                 let stop = std::cell::Cell::new(false);
                 let pick = || if stop.get() { None } else { want.get(next.fetch_add(1, Ordering::Relaxed)).copied() };
                 let ok = pdftext::read_each(bytes, pick, |p, g| {
-                    let l = g.and_then(|g| pdftext::layout(&g));
+                    let l = g.and_then(|g| pdftext::layout_with(&g, Some(prof)));
                     let runs = if l.is_some() { an.and_then(|a| a.runs(p)) } else { None };
                     stop.set(tx.send((p, l, runs)).is_err());
                 });
@@ -476,18 +558,124 @@ struct Item {
     cont: bool,
 }
 
+/// Writing system of a letter, for letters outside Latin/Greek; 0 = none.
+fn script_of(ch: char) -> u8 {
+    match ch as u32 {
+        0x0400..=0x052F => 1, // Cyrillic
+        0x0590..=0x05FF => 2, // Hebrew
+        0x0600..=0x06FF | 0x0750..=0x077F => 3, // Arabic
+        0x0900..=0x097F => 4, // Devanagari
+        0x0E00..=0x0E7F => 5, // Thai
+        0x3040..=0x30FF => 6, // Kana
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 7, // Han
+        0xAC00..=0xD7AF | 0x1100..=0x11FF => 8, // Hangul
+        _ => 0,
+    }
+}
+
+/// Scripts a target language is written in (besides Latin).
+fn target_scripts(lang: &str) -> &'static [u8] {
+    match lang.split(['-', '_']).next().unwrap_or("") {
+        "ru" | "uk" | "bg" | "sr" | "mk" | "be" | "kk" | "mn" => &[1],
+        "he" | "yi" => &[2],
+        "ar" | "fa" | "ur" => &[3],
+        "hi" | "mr" | "ne" => &[4],
+        "th" => &[5],
+        "ja" => &[6, 7],
+        "zh" => &[7],
+        "ko" => &[8, 7],
+        _ => &[],
+    }
+}
+
+/// odt-agent: an answer that is not a translation of its passage: letters of
+/// a script neither the source nor the target language uses (a model slipping
+/// into Chinese: "筋膜"), or far longer than the source (text pulled in from
+/// other keys, a comment). Sent again once with a note.
+fn odd_answer(src: &str, t: &str, lang: &str) -> Option<&'static str> {
+    let allowed = target_scripts(lang);
+    let have: HashSet<u8> = src.chars().map(script_of).collect();
+    if t.chars().map(script_of).any(|s| s != 0 && !have.contains(&s) && !allowed.contains(&s)) {
+        return Some("chu_la");
+    }
+    length_odd(src, t)
+}
+
+/// odt-agent: pages where two or more saved translations do not fit their
+/// passage: the answers of a batch were filed under the wrong keys there, and
+/// passages of the right length may be wrong too. The whole page is
+/// translated again.
+fn suspect_pages(src: &Source, done: &BTreeMap<String, Done>) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    for p in &src.pages {
+        let odd = p
+            .blocks
+            .iter()
+            .filter(|b| {
+                done.get(&format!("{}.{}", p.page, b.id))
+                    .is_some_and(|d| d.s == src_hash(&b.text) && length_odd(&b.text, &d.t).is_some())
+            })
+            .count();
+        if odd >= 2 {
+            out.insert(p.page);
+        }
+    }
+    out
+}
+
+/// odt-agent: a translation far longer or shorter than its passage: the
+/// answer of another key ("Trial" → a whole table cell, a paragraph →
+/// "thank you."). Measured only between Latin-like texts (Han needs fewer
+/// letters).
+fn length_odd(src: &str, t: &str) -> Option<&'static str> {
+    if src.chars().chain(t.chars()).any(|c| script_of(c) != 0) {
+        return None;
+    }
+    let (n, m) = (src.trim().chars().count(), t.trim().chars().count());
+    if m > 2 * n + 30 {
+        Some("qua_dai")
+    } else if n >= 40 && m * 3 < n {
+        Some("qua_ngan")
+    } else {
+        None
+    }
+}
+
+/// Body text that may run on across a page break.
+fn flowing(kind: &str) -> bool {
+    matches!(kind, "paragraph" | "list_item")
+}
+
+fn ends_sentence(t: &str) -> bool {
+    t.trim_end().ends_with(['.', ':', '?', '!', ';', '”', '"', ')'])
+}
+
 fn items_of(src: &Source, pages: &HashSet<usize>, figure: bool) -> Vec<Item> {
     let mut out = Vec::new();
+    // (page, text) of the last flowing passage seen, for sentences cut by a page break.
+    let mut last: Option<(usize, String)> = None;
     for p in src.pages.iter().filter(|p| pages.contains(&p.page)) {
+        let mut first = true;
         for b in &p.blocks {
             if !b.translate || (b.kind == "figure_text" && !figure) || b.text.trim().is_empty() {
                 continue;
+            }
+            let mut cont = b.cont;
+            if flowing(&b.kind) {
+                if first {
+                    // The sentence ends on this page: "… the stent was" / "deployed in …".
+                    cont |= last.as_ref().is_some_and(|(pg, t)| {
+                        *pg + 1 == p.page && !ends_sentence(t)
+                    }) && b.text.trim_start().chars().next().is_some_and(char::is_lowercase);
+                    first = false;
+                }
+                last = Some((p.page, b.text.clone()));
             }
             out.push(Item {
                 key: format!("{}.{}", p.page, b.id),
                 kind: b.kind.clone(),
                 text: b.text.clone(),
-                cont: b.cont,
+                cont,
             });
         }
     }
@@ -697,9 +885,19 @@ fn translate(
     log: &Arc<Log>,
 ) -> Result<bool> {
     let done = load_done(book);
+    let suspect = suspect_pages(src, &done);
+    if !suspect.is_empty() {
+        let mut v: Vec<&usize> = suspect.iter().collect();
+        v.sort();
+        eprintln!("Dịch lại {} trang có bản dịch lệch chỗ (câu trả lời nằm nhầm khóa).", v.len());
+        log.ev("dich_lai_trang", json!({"trang": v}));
+    }
     let todo: Vec<Item> = items_of(src, pages, c.chu_trong_hinh)
         .into_iter()
-        .filter(|i| done_for(&done, &i.key, &i.text).is_none())
+        .filter(|i| {
+            done_for(&done, &i.key, &i.text).is_none()
+                || i.key.split('.').next().and_then(|p| p.parse().ok()).is_some_and(|p: usize| suspect.contains(&p))
+        })
         .collect();
     if todo.is_empty() {
         eprintln!("Mọi đoạn đã có bản dịch.");
@@ -755,7 +953,8 @@ fn translate(
         let joined: String = items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>().join("\n");
         let gblock = glossary::prompt_block(gl, &gidx.find_in(&joined), 80);
         let note = if tries > 0 {
-            "Some keys were missing or changed numbers last time: translate EVERY key below, numbers exactly as in the source."
+            "Some keys were missing, changed numbers, ran far too long or used another script last time: translate EVERY key \
+below into the target language only, numbers exactly as in the source, about as long as the source."
         } else {
             ""
         };
@@ -778,6 +977,7 @@ fn translate(
         let model = lane.agent.label();
         let mut retry: Vec<Item> = Vec::new();
         let mut bad_numbers = Vec::new();
+        let mut odd = Vec::new();
         let mut got = 0;
         {
             let mut d = done.lock().unwrap();
@@ -786,6 +986,13 @@ fn translate(
                 if t.is_empty() {
                     retry.push(it.clone());
                     continue;
+                }
+                if let Some(why) = odd_answer(&it.text, t, &c.ngon_ngu) {
+                    if tries < 2 {
+                        retry.push(it.clone());
+                        continue;
+                    }
+                    odd.push(json!({"key": it.key, "loi": why, "ai": lane.name}));
                 }
                 if let Some(diff) = check::number_diff(&it.text, t) {
                     if tries == 0 {
@@ -810,6 +1017,9 @@ fn translate(
             "cache_ghi": r.cache_write, "out": r.output_tokens, "nghi": r.thinking_tokens, "luot": r.turns, "usd": r.cost_usd, "ms": r.ms}));
         for b in &bad_numbers {
             log.ev("lech_so", b.clone());
+        }
+        for b in &odd {
+            log.ev("bat_thuong", b.clone());
         }
         if !retry.is_empty() {
             if tries < 2 {
@@ -1050,7 +1260,14 @@ fn widen(p: &SrcPage, b: &pdftext::SrcBlock) -> ([f32; 4], String, f32) {
         .map(|o| o.rect)
         .chain(p.images.iter().copied())
         .collect();
-    let body: Vec<&pdftext::SrcBlock> = p.blocks.iter().filter(|o| o.kind != "header_footer").collect();
+    // odt-agent: a block inside a column grows inside that column: on a
+    // two-column page a full line of the right column looked "right aligned"
+    // against the page and was widened over the left column.
+    let body: Vec<&pdftext::SrcBlock> = p
+        .blocks
+        .iter()
+        .filter(|o| o.kind != "header_footer" && (b.col == usize::MAX || o.col == b.col))
+        .collect();
     let left = body.iter().map(|o| o.rect[0]).fold(f32::MAX, f32::min).min(r[0]);
     let right = body.iter().map(|o| o.rect[2]).fold(0.0f32, f32::max).max(r[2]).min(p.width - 18.0);
     let beside = |o: &[f32; 4]| o[1] < r[3] - 0.5 && o[3] > r[1] + 0.5;
@@ -1062,9 +1279,17 @@ fn widen(p: &SrcPage, b: &pdftext::SrcBlock) -> ([f32; 4], String, f32) {
         .fold(left, f32::max)
         .min(r[0]);
     let cell = b.kind == "table_cell";
+    // odt-agent: what lies above the block is never in the way; a one-line
+    // block only meets what is beside it or within a line under it. Table
+    // cells above ("Notch-1" over the heading "Veins") squeezed a heading to
+    // a third of its size.
+    let line = (r[3] - r[1]).max(b.size);
+    let in_way = |o: &[f32; 4]| {
+        o[3] > r[1] + 0.5 && (b.lines > 1 || o[1] < r[3] + 1.3 * line)
+    };
     let free_r = others
         .iter()
-        .filter(|o| o[0] >= r[2] - 0.5 && (!cell || beside(o)))
+        .filter(|o| o[0] >= r[2] - 0.5 && in_way(o) && (!cell || beside(o)))
         .map(|o| o[0] - 6.0)
         .fold(right, f32::min)
         .max(r[2]);
@@ -1491,7 +1716,9 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
     }
     let harmonized = terms::harmonize(results.values_mut(), &gidx);
     // Layout report: which boxes still do not fit (overlap risk).
-    let opts = compose_opts(src, c, bilingual);
+    let mut opts = compose_opts(src, c, bilingual);
+    // Table of contents (bookmarks): chapter → heading 1 → heading 2.
+    opts.outline = odt_base::outline::book_toc(&odt_base::outline::read(&book.bytes), &results);
     let mut overflow = Vec::new();
     let debug_page: Option<usize> = std::env::var("ODT_DEBUG_PAGE").ok().and_then(|v| v.parse().ok());
     for &p in &idx {
@@ -1557,7 +1784,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
     let out = book.p(&out_name(&book.stem, &c.ngon_ngu, pages, src.total_pages));
     write_atomic(&out, &pdf)?;
     log.ev("dung_pdf", json!({"trang_dich": idx.len(), "tong_trang": src.total_pages, "tran_chu": overflow.len(),
-        "sua_tu_dien": glossary_fixes, "xoa_them": swept, "phu_nen": covered, "thong_nhat": harmonized, "file": out.display().to_string()}));
+        "muc_luc": opts.outline.len(), "sua_tu_dien": glossary_fixes, "xoa_them": swept, "phu_nen": covered, "thong_nhat": harmonized, "file": out.display().to_string()}));
     eprintln!("Xong: {} ({} khối có thể tràn chữ, xem nhat-ky.jsonl dòng \"tran_chu\").", out.display(), overflow.len());
     Ok(out)
 }
@@ -1579,7 +1806,8 @@ fn build_pool(cfg: &config::Config, work: &Path) -> Result<Pool> {
 fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: bool) -> Result<(bool, Option<PathBuf>)> {
     let book = Book::open(c)?;
     let log = Arc::new(Log::open(&book.p("nhat-ky.jsonl"))?);
-    let src = extract(&book, c, cfg.may.phan_tram)?;
+    let ai = pool.filter(|_| cfg.sach.ai_xem_mau).map(|p| (p, cfg.sach.so_trang_mau, &*log));
+    let src = extract(&book, c, cfg.may.phan_tram, ai)?;
     let pages = parse_pages(c.trang.as_deref(), src.total_pages)?;
     let set: HashSet<usize> = pages.iter().map(|p| p + 1).collect();
     let gl = load_glossary(&cfg.sach.tu_dien)?;
@@ -1792,7 +2020,7 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Tach { c, lo } => {
             let book = Book::open(&c)?;
-            let src = extract(&book, &c, 80)?;
+            let src = extract(&book, &c, 80, None)?;
             let pages: Vec<usize> = parse_pages(c.trang.as_deref(), src.total_pages)?;
             let set: HashSet<usize> = pages.iter().map(|p| p + 1).collect();
             let items = items_of(&src, &set, c.chu_trong_hinh);
@@ -1872,7 +2100,7 @@ fn main() -> Result<()> {
         Cmd::Dung { c, tu_dien, song_ngu } => {
             let book = Book::open(&c)?;
             let log = Log::open(&book.p("nhat-ky.jsonl"))?;
-            let src = extract(&book, &c, 80)?;
+            let src = extract(&book, &c, 80, None)?;
             let pages = parse_pages(c.trang.as_deref(), src.total_pages)?;
             let gl = load_glossary(&tu_dien)?;
             rebuild(&book, &src, &pages, &c, &gl, song_ngu, &log)?;
@@ -1940,6 +2168,61 @@ mod tests {
         assert_eq!(batch_size(20_000, 9000, 8, true), 2500);
         assert_eq!(batch_size(30_000, 9000, 6, true), 5000);
         assert_eq!(batch_size(20_000, 9000, 8, false), 9000);
+    }
+
+    fn src_page(page: usize, blocks: &[(&str, &str)]) -> SrcPage {
+        let blocks = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, text))| {
+                serde_json::from_value(json!({"id": i + 1, "kind": kind, "text": text,
+                    "rect": [0.0, 0.0, 1.0, 1.0], "size": 10.0, "leading": 0.0, "lines": 1, "bold": false,
+                    "italic": false, "align": "left", "col": 0, "translate": true, "cont": false, "rot": 0}))
+                .unwrap()
+            })
+            .collect();
+        SrcPage { page, width: 600.0, height: 800.0, columns: 2, images: vec![], blocks }
+    }
+
+    #[test]
+    fn sentence_cut_by_a_page_break_is_marked() {
+        let src = Source {
+            pages: vec![
+                src_page(1, &[("paragraph", "Done."), ("paragraph", "The stent was"), ("footnote", "1 Note")]),
+                src_page(2, &[("header_footer", "CHAPTER 3"), ("paragraph", "deployed in the artery."), ("paragraph", "next one")]),
+                src_page(4, &[("paragraph", "skipped page")]),
+            ],
+            ..Default::default()
+        };
+        let all: HashSet<usize> = [1, 2, 4].into();
+        let items = items_of(&src, &all, false);
+        let cont: Vec<&str> = items.iter().filter(|i| i.cont).map(|i| i.key.as_str()).collect();
+        assert_eq!(cont, vec!["2.2"]);
+        let msg = user_message(&items, "", "");
+        assert!(msg.contains("[2.2+|23] deployed"));
+        // Without the page before, nothing to continue.
+        let only2: HashSet<usize> = [2].into();
+        assert!(items_of(&src, &only2, false).iter().all(|i| !i.cont));
+    }
+
+    #[test]
+    fn foreign_script_or_runaway_answer_is_sent_again() {
+        assert_eq!(odd_answer("fascia lata", "cân đùi (筋膜)", "vi"), Some("chu_la"));
+        assert_eq!(odd_answer("fascia lata", "cân đùi", "vi"), None);
+        assert_eq!(odd_answer("fascia lata", "阔筋膜", "zh"), None);
+        assert_eq!(odd_answer("Table 2", "Bảng 2. Bệnh nhân được theo dõi trong nhiều năm sau phẫu thuật mạch máu", "vi"),
+            Some("qua_dai"));
+        assert_eq!(odd_answer("Протокол", "Протокол", "vi"), None);
+        assert_eq!(odd_answer("Trial", "Cyclosporine cải thiện kết cục, ngăn tái cấu trúc thất trái", "vi"), Some("qua_dai"));
+        assert_eq!(odd_answer("A complete reference list can be found online at www.expertconsult.com", "thank you.", "vi"),
+            Some("qua_ngan"));
+        // A saved answer of another key is not printed (translated again).
+        let mut done = BTreeMap::new();
+        done.insert("1.1".to_string(), Done { t: "Cyclosporine cải thiện kết cục, ngăn tái cấu trúc thất trái".into(),
+            m: String::new(), g: false, s: src_hash("Trial") });
+        assert!(done_for(&done, "1.1", "Trial").is_none());
+        done.get_mut("1.1").unwrap().t = "Thử nghiệm".into();
+        assert!(done_for(&done, "1.1", "Trial").is_some());
     }
 
     #[test]

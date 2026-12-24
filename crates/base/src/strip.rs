@@ -1372,9 +1372,22 @@ fn snap_exact(result: &mut PageResult, runs: &[Run]) -> Assignment {
         // odt-agent: a table cell looks only along its own row (the next
         // table down starts further left and is no column boundary).
         let cell = blk.kind == "table_cell";
+        // odt-agent: the caller's room (`room_x1` set from the block's own
+        // column) is the bound; then only what is not above the block (and,
+        // for one line, within a line under it) stops it. Table cells above
+        // a heading ("Notch-1" over "Veins") squeezed it to half its size.
+        let given = blk.room_x1 / 1000.0 * w;
+        let column_known = given > b[2] + 0.5;
+        if column_known {
+            limit = limit.min(given);
+        }
+        let line = (b[3] - b[1]).max(1.0);
+        let in_way = |o: &[f32; 4]| {
+            !column_known || (o[3] > b[1] + 0.5 && (blk.lines > 1 || o[1] < b[3] + 1.3 * line))
+        };
         for (bj, o) in rects.iter().enumerate() {
             let row = o[1] < b[3] - 0.5 && o[3] > b[1] + 0.5;
-            if bj != bi && o[0] >= b[2] - 0.5 && (row || !cell) {
+            if bj != bi && o[0] >= b[2] - 0.5 && (row || (!cell && in_way(o))) {
                 limit = limit.min(o[0] - 6.0);
             }
         }

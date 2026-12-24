@@ -12,10 +12,11 @@ use hayro::hayro_interpret::font::{Glyph as HGlyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::kurbo::{Affine, BezPath, Rect};
 use hayro::hayro_interpret::{
-    interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image,
+    interpret_page, BlendMode, Paint, ClipPath, Context, Device, DrawMode, DrawProps, Image,
     ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask,
 };
 use hayro::hayro_syntax::Pdf;
+use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -36,6 +37,21 @@ pub struct Glyph {
     /// Reading direction: 0 = normal, 90 = the line runs up the page (page
     /// turned left), 270 = the line runs down the page.
     pub rot: u16,
+    /// odt-agent: typeface id (hash of the font name without its subset
+    /// prefix; 0 = unknown) and fill colour 0xRRGGBB: what a book's styles
+    /// (body, heading levels) are told apart by.
+    pub font: u32,
+    pub color: u32,
+}
+
+/// odt-agent: FNV-1a of a font name (stable across runs and machines).
+pub fn font_id(name: &str) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    for b in name.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h.max(1)
 }
 
 /// What the text layer of one page holds.
@@ -67,28 +83,40 @@ impl Device<'_> for Collector {
     }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
         let visible = !matches!(mode, DrawMode::Invisible);
-        let mut style: Option<(bool, bool)> = None;
+        let color = match &props.paint {
+            Paint::Color(c) => {
+                let [r, g, b, _] = c.to_rgba().to_rgba8();
+                u32::from_be_bytes([0, r, g, b])
+            }
+            _ => 0,
+        };
+        let mut style: Option<(bool, bool, u32)> = None;
         for g in run.glyphs() {
             let t = match g.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
                 None => continue,
             };
-            let (bold, italic) = *style.get_or_insert_with(|| match &**g {
+            let (bold, italic, font) = *style.get_or_insert_with(|| match &**g {
                 HGlyph::Outline(o) => o
                     .font_data()
                     .map(|d| {
-                        let name = d.postscript_name.unwrap_or_default().to_ascii_lowercase();
+                        let full = d.postscript_name.unwrap_or_default();
+                        // "ABCDEF+Minion-Bold": the subset tag differs between pages.
+                        let base = full.split_once('+').map_or(full.as_str(), |x| x.1);
+                        let font = if base.is_empty() { (d.cache_key as u32).max(1) } else { font_id(base) };
+                        let name = full.to_ascii_lowercase();
                         let bold = d.weight.is_some_and(|w| w >= 600)
                             || ["bold", "demi", "semibold", "black", "heavy"]
                                 .iter()
                                 .any(|w| name.contains(w));
                         let italic =
                             d.is_italic || name.contains("italic") || name.contains("oblique");
-                        (bold, italic)
+                        (bold, italic, font)
                     })
-                    .unwrap_or((false, false)),
-                HGlyph::Type3(_) => (false, false),
+                    // Type1 fonts give no data: tell them apart by their program.
+                    .unwrap_or_else(|| (false, false, (o.identifier().font_key() as u32).max(1))),
+                HGlyph::Type3(_) => (false, false, 3),
             });
             // The glyph's own matrix is relative to the current transform (cm, page).
             let tr = props.transform * g.transform();
@@ -127,6 +155,8 @@ impl Device<'_> for Collector {
                 italic,
                 visible,
                 rot,
+                font,
+                color,
             });
         }
     }
@@ -213,6 +243,11 @@ pub struct TLine {
     /// A cell of a table: never joined with the lines above or below.
     #[serde(default)]
     pub cell: bool,
+    /// odt-agent: typeface id and colour of most of its letters (see `Glyph`).
+    #[serde(default)]
+    pub font: u32,
+    #[serde(default)]
+    pub color: u32,
 }
 
 impl TLine {
@@ -286,6 +321,12 @@ fn glyph_x1(g: &Glyph) -> f32 {
 /// Counted in rows, not ink, so a heading or caption across the columns does not
 /// hide the gutter of the twenty rows below it.
 pub fn find_gutters(spans: &[(f32, f32, f32)], em: f32) -> Vec<(f32, f32)> {
+    find_gutters_opt(spans, em, false)
+}
+
+/// `trim`: a run of near-empty x wider than 8 em (a ragged-right column, a list
+/// of names) is cut down to its emptiest stretch before the width test.
+fn find_gutters_opt(spans: &[(f32, f32, f32)], em: f32, trim: bool) -> Vec<(f32, f32)> {
     if spans.len() < 12 || em <= 0.0 {
         return Vec::new();
     }
@@ -321,7 +362,7 @@ pub fn find_gutters(spans: &[(f32, f32, f32)], em: f32) -> Vec<(f32, f32)> {
     }
     let mut filled: Vec<f32> = rows.iter().filter(|v| **v > 0).map(|v| *v as f32).collect();
     let typical = median(&mut filled);
-    if typical < 5.0 {
+    if typical < if trim { 3.0 } else { 5.0 } {
         return Vec::new();
     }
     // One row across (a heading, a wide caption) still leaves the gutter.
@@ -337,10 +378,25 @@ pub fn find_gutters(spans: &[(f32, f32, f32)], em: f32) -> Vec<(f32, f32)> {
                 gap += rows[k] as f32;
                 k += 1;
             }
-            let (ga, gb) = (x0 + start as f32, x0 + k as f32);
+            let (mut ga, mut gb) = (x0 + start as f32, x0 + k as f32);
+            if trim && gb - ga > 8.0 * em {
+                // odt-agent: the longest stretch at the run's lowest count.
+                let low = rows[start..k].iter().copied().min().unwrap_or(0);
+                let (mut best, mut run) = ((start, start), start);
+                for x in start..=k {
+                    if x == k || rows[x] > low {
+                        if x - run > best.1 - best.0 {
+                            best = (run, x);
+                        }
+                        run = x + 1;
+                    }
+                }
+                ga = x0 + best.0 as f32;
+                gb = x0 + best.1 as f32;
+            }
             let right = total - left - gap;
             if gb - ga >= 0.5 * em
-                && gb - ga <= 8.0 * em
+                && (gb - ga <= 8.0 * em || (trim && gb - ga <= 0.2 * (x1 - x0)))
                 && left >= 0.15 * total
                 && right >= 0.15 * total
             {
@@ -352,6 +408,345 @@ pub fn find_gutters(spans: &[(f32, f32, f32)], em: f32) -> Vec<(f32, f32)> {
             k += 1;
         }
     }
+    out
+}
+
+/// odt-agent: gutters from the running text only. Figure labels, a caption
+/// across the page, the running header/footer and a watermark are set smaller
+/// than the body; on a page that is half figure they cross the gutter in more
+/// rows than `find_gutters` tolerates, so a two-column page was read as one
+/// column (lines of both columns joined, paragraphs cut into single lines).
+/// Only glyphs of one text size (±12%) are counted. The size with the most
+/// letters is usually the body, but on a page that is mostly figure the labels
+/// win: the sizes are tried in order of letters (each with at least a fifth of
+/// the leader's letters, at most three) and the first that has gutters is used.
+pub fn body_gutters(glyphs: &[Glyph], em: f32) -> Vec<(f32, f32)> {
+    let mut by_size: HashMap<i32, usize> = HashMap::new();
+    for g in glyphs {
+        let n = g.text.chars().filter(|c| c.is_alphabetic()).count();
+        if n > 0 && g.size > 0.5 {
+            *by_size.entry((g.size * 4.0).round() as i32).or_default() += n;
+        }
+    }
+    let mut sizes: Vec<(i32, usize)> = by_size.into_iter().collect();
+    sizes.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+    let lead = sizes.first().map(|s| s.1).unwrap_or(0);
+    let tries: Vec<(f32, Vec<(f32, f32, f32)>)> = sizes
+        .iter()
+        .take(3)
+        .take_while(|s| s.1 * 5 >= lead)
+        .map(|&(q, _)| {
+            let body = q as f32 / 4.0;
+            let spans = glyphs
+                .iter()
+                .filter(|g| !g.text.trim().is_empty() && (g.size / body - 1.0).abs() <= 0.12)
+                .map(|g| (g.x, glyph_x1(g), g.y))
+                .collect();
+            (body, spans)
+        })
+        .collect();
+    // Gutters of a smaller size (a table, figure labels) that larger text
+    // crosses in many rows are not columns of the page: the prose runs
+    // across them (a one-column page with a two-column table).
+    let crossed = |k: usize, out: &[(f32, f32)]| -> bool {
+        tries.iter().filter(|t| t.0 > tries[k].0 * 1.12).any(|t| {
+            let rows = row_count(&t.1, t.0);
+            out.iter().any(|g| {
+                let n = rows_over(&t.1, t.0, *g);
+                n >= 3 && n as f32 >= 0.4 * rows as f32
+            })
+        })
+    };
+    for (k, (body, spans)) in tries.iter().enumerate() {
+        let out = find_gutters_opt(spans, if em > 0.0 { em } else { *body }, true);
+        if !out.is_empty() && !crossed(k, &out) {
+            return out;
+        }
+    }
+    // A table or a long line of the body size across the page still crosses
+    // the gutter: look for it locally, in a run of rows.
+    for (k, (body, spans)) in tries.iter().enumerate() {
+        let out = run_gutters(spans, *body, 6);
+        if !out.is_empty() && !crossed(k, &out) {
+            return out;
+        }
+    }
+    // odt-agent: one column holds only a few lines of running text (the rest
+    // is a figure), so it is under 15% of the text and too short for a run of
+    // six: three or more rows of prose on both sides of the strip, every one,
+    // and no line of the body size through it anywhere on the page.
+    for (k, (body, spans)) in tries.iter().enumerate() {
+        let out: Vec<(f32, f32)> = run_gutters(spans, *body, 3)
+            .into_iter()
+            .filter(|g| rows_over(spans, *body, *g) == 0)
+            .collect();
+        if !out.is_empty() && !crossed(k, &out) {
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// odt-agent: a stretch of the page (top to bottom) and the gutters that hold
+/// in it. `base` numbers its columns apart from the other bands' (column ids
+/// are unique on the page).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    pub y0: f32,
+    pub y1: f32,
+    pub gutters: Vec<(f32, f32)>,
+    pub base: usize,
+}
+
+/// odt-agent: where on the page each gutter holds. A gutter found for the
+/// page (or known from the book) is a column break only where the running text
+/// is set in columns: a table, a figure or a caption across the page has text
+/// in the strip (a cell starting in it, a line running through it) and there
+/// the columns stop. Applied to the whole page, the gutter cut every row of a
+/// wide table in two (a cell's first line in one "column", its indented
+/// lines in the other: translated as fragments, some twice, some not at all).
+///
+/// The rule, the same for every book: the page is cut into rows (baselines
+/// within a third of the type size); a row *intrudes* when one of its runs of
+/// text covers half the strip or more. Between intruding rows the gutter holds
+/// only where it has evidence of columns: two or more rows with a run in a
+/// body size (`body`, ±12%) that sits on the column edge (starts or ends
+/// within 1.5 em of the edge on its side of the gutter): prose, a list, an
+/// index. Rows of a table between its full rows have no such run. One
+/// intruding row between two held stretches (a line poking into the gutter)
+/// does not break them. Rows with the same held gutters form a band.
+pub fn gutter_bands(glyphs: &[Glyph], gutters: &[(f32, f32)], body: &[f32]) -> Vec<Band> {
+    let whole = |g: Vec<(f32, f32)>| vec![Band { y0: f32::MIN, y1: f32::MAX, gutters: g, base: 0 }];
+    if gutters.is_empty() {
+        return whole(Vec::new());
+    }
+    let mut gs: Vec<&Glyph> = glyphs
+        .iter()
+        .filter(|g| g.size > 0.5 && g.x.is_finite() && g.y.is_finite() && !g.text.trim().is_empty())
+        .collect();
+    gs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    // Rows: (baseline, runs (x0, x1, largest size)).
+    let mut rows: Vec<(f32, Vec<(f32, f32, f32)>)> = Vec::new();
+    let mut i = 0;
+    while i < gs.len() {
+        let (base, tol) = (gs[i].y, 0.33 * gs[i].size);
+        let mut v: Vec<(f32, f32, f32)> = Vec::new();
+        while i < gs.len() && gs[i].y - base <= tol {
+            v.push((gs[i].x, glyph_x1(gs[i]), gs[i].size));
+            i += 1;
+        }
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+        for (a, b, s) in v {
+            match runs.last_mut() {
+                Some(r) if a <= r.1 + 0.6 * s.max(r.2) => {
+                    r.1 = r.1.max(b);
+                    r.2 = r.2.max(s);
+                }
+                _ => runs.push((a, b, s)),
+            }
+        }
+        rows.push((base, runs));
+    }
+    let n = rows.len();
+    if n == 0 {
+        return whole(gutters.to_vec());
+    }
+    let x0 = rows.iter().flat_map(|r| r.1.iter().map(|v| v.0)).fold(f32::MAX, f32::min);
+    let x1 = rows.iter().flat_map(|r| r.1.iter().map(|v| v.1)).fold(f32::MIN, f32::max);
+    let mut gs_sorted = gutters.to_vec();
+    gs_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let is_body = |s: f32| body.iter().any(|b| *b > 0.5 && (s / b - 1.0).abs() <= 0.12);
+    // held[k][r]: gutter k holds at row r.
+    let mut held: Vec<Vec<bool>> = Vec::new();
+    for (k, g) in gs_sorted.iter().enumerate() {
+        let left_edge = if k > 0 { gs_sorted[k - 1].1 } else { x0 };
+        let right_edge = gs_sorted.get(k + 1).map(|n| n.0).unwrap_or(x1);
+        let half = 0.5 * (g.1 - g.0);
+        let intr: Vec<bool> = rows
+            .iter()
+            .map(|r| r.1.iter().any(|v| v.1.min(g.1) - v.0.max(g.0) >= half))
+            .collect();
+        let evid: Vec<bool> = rows
+            .iter()
+            .map(|r| {
+                r.1.iter().any(|v| {
+                    let em = 1.5 * v.2;
+                    let left = v.1 <= g.0 + 1.0 && v.0 >= left_edge - 1.0;
+                    let right = v.0 >= g.1 - 1.0 && v.1 <= right_edge + 1.0;
+                    is_body(v.2)
+                        && ((left && (v.0 - left_edge <= em || g.0 - v.1 <= em))
+                            || (right && (v.0 - g.1 <= em || right_edge - v.1 <= em)))
+                })
+            })
+            .collect();
+        // Text of any size on both sides of the gutter (a page of references
+        // set smaller than the body; the two columns' baselines need not line
+        // up). Cells on one side only are not that.
+        // The text runs up to the gutter (justified or nearly): table cells
+        // either side of a gap in a table stop short of it.
+        let lside: Vec<bool> = rows
+            .iter()
+            .map(|r| r.1.iter().any(|v| v.1 <= g.0 + 1.0 && v.0 >= left_edge - 1.0 && g.0 - v.1 <= 1.5 * v.2))
+            .collect();
+        let rside: Vec<bool> = rows
+            .iter()
+            .map(|r| r.1.iter().any(|v| v.0 >= g.1 - 1.0 && v.1 <= right_edge + 1.0 && v.0 - g.1 <= 1.5 * v.2))
+            .collect();
+        let mut act = vec![false; n];
+        let mut r = 0;
+        while r < n {
+            if intr[r] {
+                r += 1;
+                continue;
+            }
+            let s = r;
+            while r < n && !intr[r] {
+                r += 1;
+            }
+            let count = |v: &[bool]| (s..r).filter(|&q| v[q]).count();
+            if count(&evid) >= 2 || (count(&lside) >= 2 && count(&rside) >= 2) {
+                act[s..r].iter_mut().for_each(|a| *a = true);
+            }
+        }
+        for r in 1..n.saturating_sub(1) {
+            if !act[r] && act[r - 1] && act[r + 1] {
+                act[r] = true;
+            }
+        }
+        held.push(act);
+    }
+    let mask = |r: usize| -> Vec<(f32, f32)> {
+        gs_sorted.iter().enumerate().filter(|(k, _)| held[*k][r]).map(|(_, g)| *g).collect()
+    };
+    let mut out: Vec<Band> = Vec::new();
+    let mut base = 0;
+    for r in 0..n {
+        let m = mask(r);
+        if out.last().is_some_and(|b| b.gutters == m) {
+            continue;
+        }
+        let y = if r == 0 { f32::MIN } else { (rows[r - 1].0 + rows[r].0) / 2.0 };
+        if let Some(last) = out.last_mut() {
+            last.y1 = y;
+            base += last.gutters.len() + 1;
+        }
+        out.push(Band { y0: y, y1: f32::MAX, gutters: m, base });
+    }
+    out
+}
+
+/// Index of the band holding baseline `y`.
+fn band_of(bands: &[Band], y: f32) -> usize {
+    bands.iter().position(|b| y >= b.y0 && y < b.y1).unwrap_or(bands.len().saturating_sub(1))
+}
+
+/// Rows of text (baselines within a third of `size`).
+fn row_count(spans: &[(f32, f32, f32)], size: f32) -> usize {
+    let mut ys: Vec<f32> = spans.iter().map(|s| s.2).collect();
+    ys.sort_by(f32::total_cmp);
+    let (mut n, mut base) = (0, f32::MIN);
+    for y in ys {
+        if y - base > 0.33 * size {
+            n += 1;
+            base = y;
+        }
+    }
+    n
+}
+
+/// Rows with a glyph inside the strip `g`.
+fn rows_over(spans: &[(f32, f32, f32)], size: f32, g: (f32, f32)) -> usize {
+    let inside: Vec<(f32, f32, f32)> = spans
+        .iter()
+        .filter(|s| s.1 > g.0 + 1.0 && s.0 < g.1 - 1.0)
+        .copied()
+        .collect();
+    row_count(&inside, size)
+}
+
+/// odt-agent: a gutter that holds for a run of consecutive rows (a two-column
+/// stretch between a wide table and the page foot). Each row is cut into its
+/// text stretches; a hole of at least one em with text on both sides is a
+/// candidate. Six or more consecutive rows whose holes share a strip at least
+/// one em wide, two thirds of them with each side covering 30% of the text
+/// width (running prose, not table cells), make that strip a gutter.
+fn run_gutters(spans: &[(f32, f32, f32)], body: f32, min_rows: usize) -> Vec<(f32, f32)> {
+    if spans.len() < 40 || body <= 0.0 {
+        return Vec::new();
+    }
+    let x0 = spans.iter().map(|s| s.0).fold(f32::MAX, f32::min);
+    let x1 = spans.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+    let width = x1 - x0;
+    if !width.is_finite() || width < 20.0 * body {
+        return Vec::new();
+    }
+    let mut by_row: Vec<(f32, f32, f32)> = spans.to_vec();
+    by_row.sort_by(|a, b| a.2.total_cmp(&b.2));
+    // Per row: holes (a, b, full) where full = both sides cover 30%.
+    let mut rows: Vec<Vec<(f32, f32, bool)>> = Vec::new();
+    let mut i = 0;
+    while i < by_row.len() {
+        let base = by_row[i].2;
+        let mut j = i;
+        let mut iv: Vec<(f32, f32)> = Vec::new();
+        while j < by_row.len() && by_row[j].2 - base <= 0.33 * body {
+            iv.push((by_row[j].0, by_row[j].1));
+            j += 1;
+        }
+        i = j;
+        iv.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f32, f32)> = Vec::new();
+        for (a, b) in iv {
+            match merged.last_mut() {
+                Some(m) if a <= m.1 + 0.6 * body => m.1 = m.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        let covered = |lo: f32, hi: f32| -> f32 {
+            merged.iter().map(|m| (m.1.min(hi) - m.0.max(lo)).max(0.0)).sum()
+        };
+        let mut holes = Vec::new();
+        for w in merged.windows(2) {
+            let (a, b) = (w[0].1, w[1].0);
+            if b - a >= body {
+                let full = covered(x0, a) >= 0.3 * width && covered(b, x1) >= 0.3 * width;
+                holes.push((a, b, full));
+            }
+        }
+        rows.push(holes);
+    }
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for start in 0..rows.len() {
+        for &(a, b, f) in &rows[start] {
+            // Grow a run downward from this hole.
+            let (mut lo, mut hi, mut n, mut full) = (a, b, 1usize, f as usize);
+            for row in &rows[start + 1..] {
+                let next = row
+                    .iter()
+                    .filter(|h| h.1.min(hi) - h.0.max(lo) >= body)
+                    .max_by(|p, q| (p.1.min(hi) - p.0.max(lo)).total_cmp(&(q.1.min(hi) - q.0.max(lo))));
+                let Some(&(na, nb, nf)) = next else { break };
+                lo = lo.max(na);
+                hi = hi.min(nb);
+                n += 1;
+                full += nf as usize;
+            }
+            // Short runs (under six rows) must be prose on both sides in every row.
+            let enough = if n >= 6 { full * 3 >= n * 2 } else { full == n };
+            if n >= min_rows && enough && hi - lo <= 8.0 * body {
+                if let Some(g) = out.iter_mut().find(|g| g.0 < hi && g.1 > lo) {
+                    // Same gutter seen from another run: keep the common strip.
+                    if hi.min(g.1) - lo.max(g.0) >= 0.5 * body {
+                        *g = (lo.max(g.0), hi.min(g.1));
+                    }
+                } else {
+                    out.push((lo, hi));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
     out
 }
 
@@ -421,48 +816,77 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
     // ("Internal Jugular VeinNo"). Cut a line at a glyph that touches the
     // letter before it (no space) when two or more other lines start at that
     // very x: that is a column of cells.
-    let starts: Vec<(f32, f32, f32)> = lines.iter().map(|l| (l.x0, l.base, l.x1 - l.x0)).collect();
-    let mut cut: Vec<L> = Vec::new();
-    for l in &mut lines {
-        l.g.sort_by(|&a, &b| glyphs[a].x.total_cmp(&glyphs[b].x));
-        let line_x1 = l.x1;
-        let at = (1..l.g.len()).find(|&k| {
-            let (p, g) = (&glyphs[l.g[k - 1]], &glyphs[l.g[k]]);
-            let (Some(a), Some(b)) = (p.text.chars().last(), g.text.chars().next()) else {
-                return false;
-            };
-            // Word boundary without a space: "VeinNo", "Depth0.5".
-            let boundary = (a.is_lowercase() && b.is_uppercase()) || (a.is_alphabetic() && b.is_ascii_digit());
-            let cell = 8.0 * g.size;
-            boundary
-                && g.x - glyph_x1(p) < 0.15 * g.size
-                && line_x1 - g.x < cell
-                && starts
-                    .iter()
-                    .filter(|&&(x0, base, w)| {
-                        (x0 - g.x).abs() < 0.8
-                            && w < cell
-                            && (base - l.base).abs() > 0.5 * l.size
-                            && (base - l.base).abs() < 80.0
-                    })
-                    .count()
-                    >= 2
-        });
-        if let Some(k) = at {
-            let rest = l.g.split_off(k);
-            let x0 = glyphs[rest[0]].x;
-            let x1 = rest
+    // Cells found in one pass become line starts for the next (a row whose
+    // neighbours were still glued to other cells).
+    for _pass in 0..3 {
+        let starts: Vec<(f32, f32, f32)> = lines.iter().map(|l| (l.x0, l.base, l.x1 - l.x0)).collect();
+        // odt-agent: also cut at a gap wider than any justified space (a row of
+        // cells set close: "Reendothelialization   Intimal SMC replication") when
+        // other lines start at that x — and cut every such place, not just one.
+        let starts_at = |x: f32, base: f32, size: f32, cell: f32| {
+            starts
                 .iter()
-                .map(|&i| glyph_x1(&glyphs[i]))
-                .fold(x0, f32::max);
-            l.x1 =
-                l.g.iter()
+                .filter(|&&(x0, b, w)| {
+                    (x0 - x).abs() < 0.8 && w < cell && (b - base).abs() > 0.5 * size && (b - base).abs() < 80.0
+                })
+                .count()
+        };
+        let column_at = |x: f32, base: f32, size: f32, cell: f32| starts_at(x, base, size, cell) >= 2;
+        // odt-agent: a column of wide cells (a table's "Phenotype" column of
+        // whole sentences) is a column too: three or more lines nearby start at
+        // that very x. Two cells set 1.5 em apart were read as one line
+        // ("Signaling proteins that negatively Spred1/2 double-knockout…").
+        // A cell that wraps with a hanging indent starts its later lines a little
+        // right of `x` ("Lower concentrations…" / "troponins in RIPC…").
+        let wide_column_at = |x: f32, base: f32, size: f32| {
+            starts
+                .iter()
+                .filter(|&&(x0, b, _)| {
+                    x0 - x > -0.8 && x0 - x < 0.8 * size && (b - base).abs() > 0.5 * size && (b - base).abs() < 80.0
+                })
+                .count()
+                >= 3
+        };
+        let mut cut: Vec<L> = Vec::new();
+        for l in &mut lines {
+            l.g.sort_by(|&a, &b| glyphs[a].x.total_cmp(&glyphs[b].x));
+            loop {
+                let line_x1 = l.g.iter().map(|&i| glyph_x1(&glyphs[i])).fold(l.x0, f32::max);
+                let at = (1..l.g.len()).rev().find(|&k| {
+                    let (p, g) = (&glyphs[l.g[k - 1]], &glyphs[l.g[k]]);
+                    let (Some(a), Some(b)) = (p.text.chars().last(), g.text.chars().next()) else {
+                        return false;
+                    };
+                    let gap = g.x - glyph_x1(p);
+                    // Word boundary without a space: "VeinNo", "Depth0.5".
+                    let boundary = (a.is_lowercase() && b.is_uppercase()) || (a.is_alphabetic() && b.is_ascii_digit());
+                    let tight = boundary && gap < 0.15 * g.size;
+                    let wide = gap > 0.9 * g.size && b.is_alphanumeric();
+                    // A spaced cell may be wider than a glued one; still far
+                    // narrower than a column of prose.
+                    let cell = if tight { 8.0 } else { 12.0 } * g.size;
+                    ((tight || wide) && line_x1 - g.x < cell && column_at(g.x, l.base, l.size, cell))
+                        || (wide && wide_column_at(g.x, l.base, l.size))
+                });
+                let Some(k) = at else { break };
+                let rest = l.g.split_off(k);
+                let x0 = glyphs[rest[0]].x;
+                let x1 = rest
+                    .iter()
                     .map(|&i| glyph_x1(&glyphs[i]))
-                    .fold(l.x0, f32::max);
-            cut.push(L { g: rest, x0, x1, base: l.base, size: l.size, split: true });
+                    .fold(x0, f32::max);
+                l.x1 =
+                    l.g.iter()
+                        .map(|&i| glyph_x1(&glyphs[i]))
+                        .fold(l.x0, f32::max);
+                cut.push(L { g: rest, x0, x1, base: l.base, size: l.size, split: true });
+            }
         }
+        if cut.is_empty() {
+            break;
+        }
+        lines.extend(cut);
     }
-    lines.extend(cut);
     // The size of a line = size of most of its letters.
     for l in &mut lines {
         let mut sz: Vec<f32> =
@@ -511,6 +935,25 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
         }
         k += 1;
     }
+    let starts: Vec<(f32, f32, f32)> = lines.iter().map(|l| (l.x0, l.base, l.x1 - l.x0)).collect();
+    let column_at = |x: f32, base: f32, size: f32, cell: f32| {
+        starts
+            .iter()
+            .filter(|&&(x0, b, w)| {
+                (x0 - x).abs() < 0.8 && w < cell && (b - base).abs() > 0.5 * size && (b - base).abs() < 80.0
+            })
+            .count()
+            >= 2
+    };
+    let wide_column_at = |x: f32, base: f32, size: f32| {
+        starts
+            .iter()
+            .filter(|&&(x0, b, _)| {
+                x0 - x > -0.8 && x0 - x < 0.8 * size && (b - base).abs() > 0.5 * size && (b - base).abs() < 80.0
+            })
+            .count()
+            >= 3
+    };
     // A superscript leaves a gap in its line wider than a space: with it now in
     // the line, the two halves of the line are joined again.
     loop {
@@ -527,6 +970,11 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
                     && lb.x0 - la.x1 <= gap_em * la.size.max(lb.size)
                     && !lb.split
                     && !crosses(la.x0, la.x1, lb.x0, la.size)
+                    // odt-agent: not across the gap between two table cells.
+                    && !(lb.x0 - la.x1 > 0.9 * lb.size
+                        && ((lb.x1 - lb.x0 < 12.0 * lb.size
+                            && column_at(lb.x0, lb.base, lb.size, 12.0 * lb.size))
+                            || wide_column_at(lb.x0, lb.base, lb.size)))
                 {
                     let moved = std::mem::take(&mut lines[b].g);
                     let x1 = lines[b].x1;
@@ -549,6 +997,7 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
             let mut text = String::new();
             let mut prev_end: Option<f32> = None;
             let (mut nb, mut ni, mut nv) = (0usize, 0usize, 0usize);
+            let (mut fonts, mut colors) = (HashMap::<u32, usize>::new(), HashMap::<u32, usize>::new());
             for &i in &l.g {
                 let g = &glyphs[i];
                 if let Some(end) = prev_end {
@@ -572,8 +1021,13 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
                 nb += g.bold as usize;
                 ni += g.italic as usize;
                 nv += g.visible as usize;
+                if g.text.chars().any(char::is_alphanumeric) {
+                    *fonts.entry(g.font).or_insert(0) += 1;
+                    *colors.entry(g.color).or_insert(0) += 1;
+                }
             }
             let n = l.g.len().max(1);
+            let top = |m: &HashMap<u32, usize>| m.iter().max_by_key(|&(k, v)| (*v, *k)).map_or(0, |x| *x.0);
             TLine {
                 x0: l.x0,
                 x1: l.x1,
@@ -584,54 +1038,149 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
                 italic: ni * 2 > n,
                 visible: nv * 2 > n,
                 cell: false,
+                font: top(&fonts),
+                color: top(&colors),
             }
         })
         .filter(|l| !l.text.is_empty())
         .collect()
 }
 
+/// Column of a line between the gutters; across one = `usize::MAX`.
+fn line_col(l: &TLine, gutters: &[(f32, f32)]) -> usize {
+    let mut c = 0;
+    for g in gutters {
+        if l.x0 < g.0 + 1.0 && l.x1 > g.1 - 1.0 {
+            return usize::MAX;
+        }
+        if l.x0 >= g.1 - 1.0 {
+            c += 1;
+        }
+    }
+    c
+}
+
 /// Table cells: a row with three or more separate pieces of short text (or
 /// numbers) is a table row; short pieces in rows next to it (a wrapped cell,
 /// an "Average" row) belong to the table too. Three columns of running text
 /// have long pieces and are not a table.
-fn mark_cells(lines: &mut [TLine]) {
+fn mark_cells(lines: &mut [TLine], col: &[usize], body: &[f32]) {
     let n = lines.len();
+    // odt-agent: digits counted against characters, not bytes, and a line 20
+    // em wide or more is running text, never a cell: "old range of £20,000 to
+    // £30,000 ($28,400 to $42,600 in US" (a third digits) beside a table in
+    // the other column was cut out of its paragraph and translated alone.
     let short = |l: &TLine| {
         let t = l.text.trim();
-        t.chars().count() <= 28 || t.chars().filter(|c| c.is_ascii_digit()).count() * 3 >= t.len()
+        let chars = t.chars().filter(|c| !c.is_whitespace()).count();
+        let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+        (t.chars().count() <= 28 || digits * 3 >= chars) && l.x1 - l.x0 < 20.0 * l.size
     };
+    // odt-agent: text set smaller than the body, in pieces under 20 em, is a
+    // table's text even when its cells hold whole phrases ("Atypical
+    // antidepressant with dopaminergic" | "Start with 150 mg daily…"). Three
+    // columns of running text are body size, and a found gutter keeps them
+    // apart anyway.
+    let small_size = |l: &TLine| body.iter().any(|b| *b > 0.5 && l.size < 0.92 * b);
+    let small = |l: &TLine| small_size(l) && l.x1 - l.x0 < 20.0 * l.size;
+    let cellish = |l: &TLine| short(l) || small(l);
     let same_row = |a: &TLine, b: &TLine| (a.base - b.base).abs() <= 0.3 * a.size.max(b.size);
     let apart = |a: &TLine, b: &TLine| {
         let s = a.size.max(b.size);
         b.x0 > a.x1 + 0.8 * s || a.x0 > b.x1 + 0.8 * s
     };
+    let label = |l: &TLine| {
+        let mut c = l.text.trim().chars();
+        matches!((c.next(), c.next()), (Some(a), None) if a.is_alphabetic())
+    };
     let mut cell = vec![false; n];
     for i in 0..n {
+        // odt-agent: a long line (running text) is a cell only by pieces of
+        // its own column: figure labels or a table in the other column on
+        // the same baseline made a line of prose a "cell" (cut out of its
+        // paragraph, translated alone, the text came out twice).
+        let own = cellish(&lines[i]);
         let row: Vec<usize> = (0..n)
             .filter(|&j| same_row(&lines[i], &lines[j]) && (j == i || apart(&lines[i], &lines[j])))
+            .filter(|&j| own || col[j] == col[i])
             .collect();
-        let shorts = row.iter().filter(|&&j| short(&lines[j])).count();
-        if row.len() >= 3 && shorts * 3 >= row.len() * 2 {
+        let shorts = row.iter().filter(|&&j| cellish(&lines[j])).count();
+        // odt-agent: a lone letter may be a figure's panel label ("A", "b"):
+        // two of them beside a caption line made the caption a table. A row
+        // needs two pieces besides such letters.
+        let words = row.iter().filter(|&&j| !label(&lines[j])).count();
+        if row.len() >= 3 && words >= 2 && shorts * 3 >= row.len() * 2 {
+            cell[i] = true;
+        }
+    }
+    // odt-agent: a table of two columns ("Clinical Feature" | "Score"): rows
+    // of two cell-like pieces whose right pieces start at one x, three rows
+    // or more near each other.
+    let pairs: Vec<Option<usize>> = (0..n)
+        .map(|i| {
+            let row: Vec<usize> = (0..n)
+                .filter(|&j| same_row(&lines[i], &lines[j]) && col[j] == col[i])
+                .collect();
+            if row.len() != 2 {
+                return None;
+            }
+            let (a, b) = (row[0], row[1]);
+            let (l, r) = if lines[a].x0 <= lines[b].x0 { (a, b) } else { (b, a) };
+            // The left (label) cell may run wide; it is still set small.
+            let ok = cellish(&lines[r]) && (cellish(&lines[l]) || small_size(&lines[l]));
+            (ok && apart(&lines[l], &lines[r])).then_some(r)
+        })
+        .collect();
+    for i in 0..n {
+        let Some(r) = pairs[i] else { continue };
+        let (x, base, size) = (lines[r].x0, lines[r].base, lines[r].size);
+        let others = (0..n)
+            .filter_map(|j| pairs[j])
+            .filter(|&q| (lines[q].base - base).abs() > 0.5 * size && (lines[q].base - base).abs() < 80.0)
+            .filter(|&q| (lines[q].x0 - x).abs() < 1.0)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        if others >= 2 {
             cell[i] = true;
         }
     }
     // Grow the table to short lines right above / below a cell, under its column.
-    for _ in 0..3 {
+    // odt-agent: until nothing changes; three passes left the rest of a long
+    // cell outside the table, one block a line.
+    loop {
         let snapshot = cell.clone();
         for i in 0..n {
-            if cell[i] || !short(&lines[i]) {
+            if cell[i] {
                 continue;
             }
             let l = &lines[i];
+            let short_l = cellish(l);
             let near = (0..n).any(|j| {
+                let u = &lines[j];
                 snapshot[j]
-                    && (l.base - lines[j].base).abs() <= 1.6 * l.size.max(lines[j].size)
-                    && l.x0 < lines[j].x1 + 0.5 * l.size
-                    && l.x1 > lines[j].x0 - 0.5 * l.size
+                    && if short_l {
+                        (l.base - u.base).abs() <= 1.6 * l.size.max(u.size)
+                            && l.x0 < u.x1 + 0.5 * l.size
+                            && l.x1 > u.x0 - 0.5 * l.size
+                    } else {
+                        // odt-agent: the next line of a wide cell, set under
+                        // it (flush or hanging indent) at the same size.
+                        let dx = l.x0 - u.x0;
+                        small_size(l)
+                            && dx > -1.0
+                            && dx <= 1.5 * l.size
+                            && l.base - u.base > 0.8 * l.size
+                            && l.base - u.base < 1.5 * l.size
+                            && (l.size / u.size - 1.0).abs() <= 0.08
+                            && l.x1 <= u.x1 + 2.0 * l.size
+                    }
             });
             if near {
                 cell[i] = true;
             }
+        }
+        if cell == snapshot {
+            break;
         }
     }
     for (l, c) in lines.iter_mut().zip(cell) {
@@ -717,6 +1266,106 @@ fn ends_sentence(t: &str) -> bool {
         .ends_with(['.', ':', '?', '!', ';', '”', '"', ')'])
 }
 
+/// odt-agent: a cell that wraps keeps its later lines indented under its
+/// first (a hanging indent): "Endothelial cell" / "  denudation". Each line
+/// stood alone and the AI, seeing half phrases, merged or moved them between
+/// cells. A one-line cell group right under the last line of another, one
+/// line step down, indented by 0.3–1.5 em, is joined to it.
+fn join_cells(groups: Vec<(usize, Vec<usize>)>, lines: &[TLine]) -> Vec<(usize, Vec<usize>)> {
+    let mut groups: Vec<Option<(usize, Vec<usize>)>> = groups.into_iter().map(Some).collect();
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    let first = |g: &Option<(usize, Vec<usize>)>| g.as_ref().map(|g| lines[g.1[0]].base).unwrap_or(0.0);
+    order.sort_by(|&a, &b| first(&groups[a]).total_cmp(&first(&groups[b])));
+    // odt-agent: a line ending in a page number and a capital after it are
+    // two entries of a contents list ("Aspirin 540" / "Mechanism of Action
+    // 540"), not one cell wrapped.
+    let new_entry = |u: &TLine, l: &TLine| {
+        let last = u.text.split_whitespace().last().unwrap_or("");
+        !last.is_empty()
+            && last.chars().all(|c| c.is_ascii_digit() || matches!(c, '–' | '-' | ','))
+            && last.chars().any(|c| c.is_ascii_digit())
+            && l.text.trim_start().chars().next().is_some_and(char::is_uppercase)
+    };
+    let wrapped = |u: &TLine, l: &TLine| {
+        let word = l.text.split_whitespace().next().unwrap_or("");
+        let need = (word.chars().count() as f32 + 1.0) * 0.6 * l.size + 0.5 * l.size;
+        // A wrapped line is a run of words; one name a line is a list.
+        u.text.split_whitespace().count() >= 4
+            && !word.is_empty()
+            && !l.text.trim_start().starts_with(['•', '–', '-', '*'])
+            && u.x1.max(l.x1) - u.x1 <= need
+    };
+    for (pos, &k) in order.iter().enumerate() {
+        let Some((c, idx)) = groups[k].clone() else { continue };
+        let l = &lines[idx[0]];
+        if idx.len() != 1 || !l.cell {
+            continue;
+        }
+        let host = order[..pos].iter().rev().copied().find(|&h| {
+            let Some((hc, hidx)) = &groups[h] else { return false };
+            let u = &lines[*hidx.last().unwrap()];
+            *hc == c
+                && !new_entry(u, l)
+                && hidx.iter().all(|&i| lines[i].cell)
+                && (u.size / l.size - 1.0).abs() <= 0.08
+                && l.base - u.base > 0.8 * l.size
+                && l.base - u.base < 1.5 * l.size
+                && ((l.x0 - u.x0 >= 0.3 * l.size && l.x0 - u.x0 <= 1.5 * l.size)
+                    || (hidx.len() >= 2 && (l.x0 - u.x0).abs() < 1.0)
+                    // odt-agent: flush under a line that is full (the next
+                    // word would not have fitted after it): wrapped text, a
+                    // caption beside a chart whose labels made it look like
+                    // a table. A list of short cells has room and stays apart.
+                    || ((l.x0 - u.x0).abs() < 1.0 && wrapped(u, l)))
+                && l.x0 < u.x1
+        });
+        if let Some(h) = host {
+            groups[h].as_mut().unwrap().1.push(idx[0]);
+            groups[k] = None;
+        }
+    }
+    groups.into_iter().flatten().collect()
+}
+
+/// odt-agent: a paragraph that runs over the edge of a band (a row of chart
+/// labels across the gutter beside a caption) was cut in two there. A block
+/// whose last line is full (wrapped) is joined with the block that starts right
+/// under it, flush or a little indented, in the next band, same size.
+fn join_bands(groups: Vec<(usize, Vec<usize>)>, lines: &[TLine], lband: &[usize]) -> Vec<(usize, Vec<usize>)> {
+    let mut groups: Vec<Option<(usize, Vec<usize>)>> = groups.into_iter().map(Some).collect();
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    let first = |g: &Option<(usize, Vec<usize>)>| g.as_ref().map(|g| lines[g.1[0]].base).unwrap_or(0.0);
+    order.sort_by(|&a, &b| first(&groups[a]).total_cmp(&first(&groups[b])));
+    for (pos, &k) in order.iter().enumerate() {
+        let Some((_, idx)) = groups[k].clone() else { continue };
+        let l = &lines[idx[0]];
+        let word = l.text.split_whitespace().next().unwrap_or("");
+        if word.is_empty() || starts_item(&l.text) {
+            continue;
+        }
+        let need = (word.chars().count() as f32 + 1.0) * 0.6 * l.size + 0.5 * l.size;
+        let host = order[..pos].iter().rev().copied().find(|&h| {
+            let Some((_, hidx)) = &groups[h] else { return false };
+            let u = &lines[*hidx.last().unwrap()];
+            let right = hidx.iter().map(|&i| lines[i].x1).fold(l.x1, f32::max);
+            lband[*hidx.last().unwrap()] != lband[idx[0]]
+                && u.cell == l.cell
+                && (u.size / l.size - 1.0).abs() <= 0.08
+                && l.base - u.base > 0.8 * l.size
+                && l.base - u.base < 1.5 * l.size
+                && l.x0 - u.x0 > -1.0
+                && l.x0 - u.x0 < 1.5 * l.size
+                && right - u.x1 <= need
+                && u.text.split_whitespace().count() >= 4
+        });
+        if let Some(h) = host {
+            let moved = groups[k].take().unwrap().1;
+            groups[h].as_mut().unwrap().1.extend(moved);
+        }
+    }
+    groups.into_iter().flatten().collect()
+}
+
 /// Join the lines of a block into flowing text (hyphenated words re-joined).
 /// odt-agent: a line that ends although the next line's first word would
 /// have fitted after it ends on purpose: a name in a list of names, a line of
@@ -778,6 +1427,11 @@ fn join_lines(lines: &[&TLine]) -> String {
 /// Split the page into blocks. `None`: no usable text layer (scanned page,
 /// invisible OCR text, or glyphs without readable letters).
 pub fn layout(pg: &PageGlyphs) -> Option<PageLayout> {
+    layout_with(pg, None)
+}
+
+/// odt-agent: `layout` told the book's styles and column patterns.
+pub fn layout_with(pg: &PageGlyphs, prof: Option<&Profile>) -> Option<PageLayout> {
     let letters = |r: u16| {
         pg.glyphs
             .iter()
@@ -787,7 +1441,7 @@ pub fn layout(pg: &PageGlyphs) -> Option<PageLayout> {
     };
     let counts = [(0u16, letters(0)), (90, letters(90)), (270, letters(270))];
     if counts[1].1 + counts[2].1 == 0 {
-        return layout_upright(pg, 40);
+        return layout_upright(pg, 40, prof);
     }
     // Text in several directions (a page turned sideways, a label up the
     // margin): each direction is laid out on its own, upright, then put back.
@@ -800,7 +1454,7 @@ pub fn layout(pg: &PageGlyphs) -> Option<PageLayout> {
         }
         let frame = to_frame(pg, dir);
         let min = if dir == main_dir { 40 } else { 8 };
-        let Some(mut l) = layout_upright(&frame, min) else {
+        let Some(mut l) = layout_upright(&frame, min, if dir == 0 { prof } else { None }) else {
             continue;
         };
         for b in &mut l.blocks {
@@ -873,7 +1527,7 @@ fn from_frame(r: [f32; 4], dir: u16, w: f32, h: f32) -> [f32; 4] {
     }
 }
 
-fn layout_upright(pg: &PageGlyphs, min_letters: usize) -> Option<PageLayout> {
+fn layout_upright(pg: &PageGlyphs, min_letters: usize, prof: Option<&Profile>) -> Option<PageLayout> {
     let (w, h) = (pg.width.max(1.0), pg.height.max(1.0));
     // A scan with an OCR layer: the picture of the page is drawn and the text
     // is invisible on top. The OCR words have real positions: use them.
@@ -902,14 +1556,14 @@ fn layout_upright(pg: &PageGlyphs, min_letters: usize) -> Option<PageLayout> {
                 .sum();
             ink < 0.08 * area
         });
-        let mut l = layout_inner(&seen, true, min_letters)?;
+        let mut l = layout_inner(&seen, true, min_letters, None)?;
         l.images = pg.images.clone();
         return Some(l);
     }
-    layout_inner(pg, false, min_letters)
+    layout_inner(pg, false, min_letters, prof)
 }
 
-fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLayout> {
+fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Profile>) -> Option<PageLayout> {
     let (w, h) = (pg.width.max(1.0), pg.height.max(1.0));
     let invisible = pg.glyphs.iter().filter(|g| !g.visible).count();
     let letters: usize = pg
@@ -940,9 +1594,60 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
         .filter(|g| !g.text.trim().is_empty())
         .map(|g| (g.x, glyph_x1(g), g.y))
         .collect();
-    let gutters = find_gutters(&spans, em);
+    let mut gutters = find_gutters(&spans, em);
+    if gutters.is_empty() {
+        gutters = body_gutters(&pg.glyphs, em);
+    }
+    // odt-agent: size of running text for `gutter_bands` and `mark_cells`:
+    // the book's body size; without a profile, the sizes with the most letters
+    // on the page (on a page of table that is the table's size, so a column of
+    // cells would pass for a column of prose: the profile is better).
+    let body_sizes: Vec<f32> = if let Some(b) = prof.map(|p| p.body_size).filter(|s| *s > 0.5) {
+        vec![b]
+    } else {
+        let mut by: HashMap<i32, usize> = HashMap::new();
+        for g in &pg.glyphs {
+            let n = g.text.chars().filter(|c| c.is_alphabetic()).count();
+            if n > 0 && g.size > 0.5 {
+                *by.entry((g.size * 4.0).round() as i32).or_default() += n;
+            }
+        }
+        // As `body_gutters`: the sizes with most letters (at most three, each
+        // with a fifth of the leader's): a page of caption or figure labels
+        // has more small letters than body letters.
+        let mut sizes: Vec<(i32, usize)> = by.into_iter().collect();
+        sizes.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+        let lead = sizes.first().map(|s| s.1).unwrap_or(0);
+        sizes.iter().take(3).take_while(|s| s.1 * 5 >= lead).map(|s| s.0 as f32 / 4.0).collect()
+    };
+    // odt-agent: the book's own column pattern, when this page's running
+    // text is set in it somewhere (a short column beside a figure, prose
+    // beside a table above a table across the page).
+    if gutters.is_empty() {
+        if let Some(p) = prof.filter(|p| p.body_size > 0.5) {
+            for c in &p.columns {
+                let bands = gutter_bands(&pg.glyphs, &c.gutters, &[p.body_size]);
+                if !c.gutters.is_empty() && c.gutters.iter().all(|g| bands.iter().any(|b| b.gutters.contains(g))) {
+                    gutters = c.gutters.clone();
+                    break;
+                }
+            }
+        }
+    }
+    let bands = gutter_bands(&pg.glyphs, &gutters, &body_sizes);
+    if std::env::var_os("ODT_DEBUG_BANDS").is_some() {
+        eprintln!("bands {bands:?} body {body_sizes:?}");
+    }
     let mut lines = make_lines_gap(&pg.glyphs, &gutters, if ocr { 3.0 } else { 1.6 });
-    mark_cells(&mut lines);
+    // Column of a line: between which of its band's gutters it lies (ids
+    // unique on the page); across one = spanning.
+    let lband: Vec<usize> = lines.iter().map(|l| band_of(&bands, l.base)).collect();
+    let band_col = |l: &TLine, b: usize| match line_col(l, &bands[b].gutters) {
+        usize::MAX => usize::MAX,
+        c => bands[b].base + c,
+    };
+    let mut lc: Vec<usize> = lines.iter().zip(&lband).map(|(l, &b)| band_col(l, b)).collect();
+    mark_cells(&mut lines, &lc, &body_sizes);
     if lines.len() < 2 {
         return None;
     }
@@ -956,19 +1661,59 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
         .max_by_key(|(_, n)| **n)
         .map(|(s, _)| *s as f32 / 4.0)
         .unwrap_or(em);
-    // Column of a line: between which gutters it lies; across one = spanning.
-    let col_of = |l: &TLine| -> usize {
-        let mut c = 0;
-        for g in &gutters {
-            if l.x0 < g.0 + 1.0 && l.x1 > g.1 - 1.0 {
-                return usize::MAX;
+    // odt-agent: on a page that is mostly figure the labels carry the most
+    // letters; a few lines in the book's body style say what the body is.
+    let prof_body = prof
+        .filter(|p| {
+            p.body_size > 0.0
+                && lines
+                    .iter()
+                    .filter(|l| (l.font == p.body_font || p.body_font == 0) && (l.size - p.body_size).abs() <= 0.3)
+                    .count()
+                    >= 3
+        })
+        .map(|p| p.body_size);
+    let body = prof_body.unwrap_or(body);
+    // odt-agent: the short last line of a paragraph across the columns (a
+    // wide caption ending "Lancet. 2013;382:1329–1340.)") lies inside one
+    // column: it stays with the line right above it, same size, same left
+    // edge, one line step down, nothing of its column in between.
+    if !gutters.is_empty() {
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by(|&a, &b| lines[a].base.total_cmp(&lines[b].base));
+        for &i in &order {
+            if lc[i] == usize::MAX || bands[lband[i]].gutters.is_empty() {
+                continue;
             }
-            if l.x0 >= g.1 - 1.0 {
-                c += 1;
+            let l = &lines[i];
+            let edge = bands[lband[i]].gutters.iter().map(|g| g.0).find(|&g| g > l.x0).unwrap_or(f32::MAX);
+            if l.x1 > edge - 2.0 * l.size {
+                continue;
+            }
+            let above = (0..lines.len()).find(|&j| {
+                let p = &lines[j];
+                lc[j] == usize::MAX
+                    && lband[j] == lband[i]
+                    && (p.size / l.size - 1.0).abs() <= 0.08
+                    && (p.x0 - l.x0).abs() < 1.5
+                    && l.base - p.base > 0.8 * l.size
+                    && l.base - p.base < 1.5 * l.size
+            });
+            let Some(j) = above else { continue };
+            let pb = lines[j].base;
+            let between = (0..lines.len()).any(|k| {
+                k != i
+                    && lc[k] == lc[i]
+                    && lines[k].base > pb - 0.3 * l.size
+                    && lines[k].base < l.base - 0.3 * l.size
+                    && lines[k].x0 < l.x1
+                    && lines[k].x1 > l.x0
+            });
+            if !between {
+                lc[i] = usize::MAX;
             }
         }
-        c
-    };
+    }
     let in_image = |l: &TLine| {
         let (cx, cy) = ((l.x0 + l.x1) / 2.0, l.base);
         pg.images.iter().any(|r| {
@@ -982,12 +1727,15 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
                 && cy < r[3]
         })
     };
-    let mut cols: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, l) in lines.iter().enumerate() {
-        cols.entry(col_of(l)).or_default().push(i);
+    // Lines across the columns are grouped band by band.
+    let mut cols: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for i in 0..lines.len() {
+        cols.entry((if lc[i] == usize::MAX { lband[i] } else { 0 }, lc[i])).or_default().push(i);
     }
+    let mut cols: Vec<((usize, usize), Vec<usize>)> = cols.into_iter().collect();
+    cols.sort_by_key(|(k, _)| *k);
     let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (&c, idx) in &cols {
+    for &((_, c), ref idx) in &cols {
         let mut idx = idx.clone();
         idx.sort_by(|&a, &b| {
             lines[a]
@@ -1002,46 +1750,80 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
         let mut lefts: Vec<f32> = idx.iter().map(|&i| lines[i].x0).collect();
         lefts.sort_by(f32::total_cmp);
         let col_left = lefts[lefts.len() / 10];
-        let mut cur: Vec<usize> = Vec::new();
-        for &i in &idx {
-            let l = &lines[i];
-            let new_block = match cur.last() {
-                None => false,
-                Some(&p) => {
-                    let pl = &lines[p];
-                    let first = &lines[cur[0]];
-                    let step = l.base - pl.base;
-                    let lead = if cur.len() >= 2 {
-                        lines[cur[1]].base - first.base
+        // odt-agent: table cells and labels on a picture are grouped apart
+        // from the running text: sorted by baseline they fell between two
+        // lines of a caption and cut it into pieces.
+        let (text_idx, side_idx): (Vec<usize>, Vec<usize>) =
+            idx.iter().partition(|&&i| !(lines[i].cell || in_image(&lines[i])));
+        for idx in [text_idx, side_idx] {
+            let mut cur: Vec<usize> = Vec::new();
+            for (pos, &i) in idx.iter().enumerate() {
+                let l = &lines[i];
+                let new_block = match cur.last() {
+                    None => false,
+                    Some(&p) => {
+                        let pl = &lines[p];
+                        let first = &lines[cur[0]];
+                        let step = l.base - pl.base;
+                        let lead = if cur.len() >= 2 {
+                            lines[cur[1]].base - first.base
+                        } else {
+                            1.25 * pl.size
+                        };
+                        let size_change = (l.size / pl.size - 1.0).abs() > 0.08;
+                        let style_change = l.bold != pl.bold && (l.bold || pl.bold);
+                        let gap = step > lead + 0.45 * pl.size
+                            || step > 2.2 * pl.size
+                            || step < 0.3 * pl.size;
+                        // Not under the block (a cell or label to the side).
+                        let apart = l.x0 > pl.x1 + 0.5 * l.size || l.x1 < first.x0 - 0.5 * l.size;
+                        let item = starts_item(&l.text) && (cur.len() > 1 || starts_item(&first.text));
+                        // The previous line stopped short: the paragraph ended there.
+                        // odt-agent: measured on the block once it has two lines
+                    // (a caption beside a figure is narrower than its column).
+                    let right = if cur.len() >= 2 {
+                        cur.iter().map(|&k| lines[k].x1).fold(f32::MIN, f32::max)
                     } else {
-                        1.25 * pl.size
+                        col_right
                     };
-                    let size_change = (l.size / pl.size - 1.0).abs() > 0.08;
-                    let style_change = l.bold != pl.bold && (l.bold || pl.bold);
-                    let gap = step > lead + 0.45 * pl.size
-                        || step > 2.2 * pl.size
-                        || step < 0.3 * pl.size;
-                    // Not under the block (a cell or label to the side).
-                    let apart = l.x0 > pl.x1 + 0.5 * l.size || l.x1 < first.x0 - 0.5 * l.size;
-                    let item = starts_item(&l.text) && (cur.len() > 1 || starts_item(&first.text));
-                    // The previous line stopped short: the paragraph ended there.
-                    let short = pl.x1 < col_right - 2.0 * pl.size && ends_sentence(&pl.text);
-                    // First-line indent of a new paragraph (not a hanging indent).
-                    let indent = l.x0 > col_left + 0.8 * l.size
-                        && l.x0 > pl.x0 + 0.8 * l.size
-                        && !(cur.len() == 1 && starts_item(&first.text));
-                    // Table cells stand alone.
-                    let cell = l.cell || pl.cell;
-                    size_change || style_change || gap || apart || item || short || indent || cell
+                    let short = pl.x1 < right - 2.0 * pl.size && ends_sentence(&pl.text);
+                        // odt-agent: hanging indent (a reference list): the first
+                        // line is full and the next ones are indented. Not a new
+                        // paragraph when the line does not end a sentence, the
+                        // indented line goes on in lower case or digits, or the
+                        // line after it keeps the indent.
+                        let hanging = cur.len() == 1 && pl.x1 >= col_right - 1.5 * pl.size && {
+                            let next = idx.get(pos + 1).map(|&j| &lines[j]).filter(|n| {
+                                n.base - l.base > 0.3 * l.size && n.base - l.base < 1.6 * l.size
+                            });
+                            let goes_on = l
+                                .text
+                                .trim_start()
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit());
+                            !ends_sentence(&pl.text)
+                                || goes_on
+                                || next.is_some_and(|n| (n.x0 - l.x0).abs() < 1.5)
+                        };
+                        // First-line indent of a new paragraph (not a hanging indent).
+                        let indent = l.x0 > col_left + 0.8 * l.size
+                            && l.x0 > pl.x0 + 0.8 * l.size
+                            && !hanging
+                            && !(cur.len() == 1 && starts_item(&first.text));
+                        // Table cells stand alone.
+                        let cell = l.cell || pl.cell;
+                        size_change || style_change || gap || apart || item || short || indent || cell
+                    }
+                };
+                if new_block {
+                    groups.push((c, std::mem::take(&mut cur)));
                 }
-            };
-            if new_block {
-                groups.push((c, std::mem::take(&mut cur)));
+                cur.push(i);
             }
-            cur.push(i);
-        }
-        if !cur.is_empty() {
-            groups.push((c, cur));
+            if !cur.is_empty() {
+                groups.push((c, cur));
+            }
         }
     }
     // Body size again, now from whole blocks: the size of most running text,
@@ -1062,7 +1844,11 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
             .map(|(s, _)| *s as f32 / 4.0)
             .unwrap_or(body)
     };
-    let groups = split_hard_breaks(groups, &lines);
+    let body = prof_body.unwrap_or(body);
+    let groups = split_hard_breaks(join_bands(join_cells(groups, &lines), &lines, &lband), &lines);
+    let gband: Vec<usize> = groups.iter().map(|(_, idx)| lband[idx[0]]).collect();
+    // odt-agent: blocks made heading only by the soft size rule (see below).
+    let mut soft_marks: Vec<bool> = Vec::new();
     let mut blocks: Vec<SrcBlock> = groups
         .into_iter()
         .map(|(c, idx)| {
@@ -1112,15 +1898,42 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
             let figure = ls.iter().all(|l| in_image(l));
             let cell = ls.iter().all(|l| l.cell);
             let near_edge = bot < 0.07 * h || top > 0.93 * h;
+            // odt-agent: the role of the style most of the block is set in,
+            // from the book's profile ("" = the profile has no opinion).
+            let role = prof.and_then(|p| {
+                let mut w: HashMap<(u32, u32, i32), usize> = HashMap::new();
+                for l in &ls {
+                    *w.entry((l.font, l.color, (l.size * 2.0).round() as i32)).or_default() += l.text.len();
+                }
+                let (k, _) = w.into_iter().max_by_key(|&(k, n)| (n, k))?;
+                p.style_of(k.0, k.1, k.2 as f32 / 2.0).map(|s| s.role.as_str())
+            });
+            let n_chars = text.chars().count();
+            let caption_like = ["figure ", "fig. ", "table ", "box ", "hình ", "bảng "]
+                .iter()
+                .any(|p| text.to_lowercase().starts_with(p));
+            // A 12 pt subhead over 10.5 pt body (1.14×): a little bigger,
+            // short, not a sentence. Only when the profile knows nothing of
+            // the style (it knows the book better than one page).
+            let soft = size >= 1.08 * body
+                && ls.len() <= 2
+                && n_chars < 100
+                && !text.trim_end().ends_with(['.', ',', ';', ':'])
+                && role.is_none_or(str::is_empty);
+            let strong = (size >= 1.15 * body && ls.len() <= 3 && n_chars < 200)
+                || (bold && ls.len() <= 3 && n_chars < 150)
+                || (role == Some("heading") && ls.len() <= 3 && n_chars < 200 && !caption_like);
+            let mut by_soft = false;
             let kind = if figure {
                 "figure_text"
+            } else if near_edge && ls.len() == 1 && n_chars < 120 {
+                // odt-agent: before table_cell, a running head cut off at a
+                // wide gap ("… Considerations   2247") is flagged as a cell.
+                "header_footer"
             } else if cell {
                 "table_cell"
-            } else if near_edge && ls.len() == 1 && text.chars().count() < 80 {
-                "header_footer"
-            } else if (size >= 1.15 * body && ls.len() <= 3 && text.chars().count() < 200)
-                || (bold && ls.len() <= 3 && text.chars().count() < 150)
-            {
+            } else if strong || soft {
+                by_soft = !strong;
                 "heading"
             } else if ["Figure ", "Fig. ", "Table ", "Box ", "Hình ", "Bảng "]
                 .iter()
@@ -1136,6 +1949,7 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
             } else {
                 "paragraph"
             };
+            soft_marks.push(by_soft);
             SrcBlock {
                 id: 0,
                 kind: kind.into(),
@@ -1155,25 +1969,36 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize) -> Option<PageLa
             }
         })
         .collect();
-    // Reading order: what spans the columns above them, the columns left to
-    // right, what spans them below.
-    let cols_top = blocks
-        .iter()
-        .filter(|b| b.col != usize::MAX)
-        .map(|b| b.rect[1])
-        .fold(f32::MAX, f32::min);
-    blocks.sort_by(|a, b| {
-        let band = |x: &SrcBlock| {
+    // odt-agent: headings found only by the soft rule (a little bigger, not
+    // bold) are a list when a page has many of them (names of contributors).
+    if soft_marks.iter().filter(|&&m| m).count() > 6 {
+        for (b, _) in blocks.iter_mut().zip(&soft_marks).filter(|(_, &m)| m) {
+            b.kind = "paragraph".into();
+        }
+    }
+    // Reading order: band by band from the top (odt-agent); in a band, what
+    // spans the columns above them, the columns left to right, what spans
+    // them below.
+    let mut cols_top = vec![f32::MAX; bands.len()];
+    for (b, &k) in blocks.iter().zip(&gband) {
+        if b.col != usize::MAX {
+            cols_top[k] = cols_top[k].min(b.rect[1]);
+        }
+    }
+    let mut keyed: Vec<(usize, SrcBlock)> = gband.into_iter().zip(blocks).collect();
+    keyed.sort_by(|(ka, a), (kb, b)| {
+        let band = |k: usize, x: &SrcBlock| {
             if x.col != usize::MAX {
-                (1, x.col)
-            } else if x.rect[1] <= cols_top {
-                (0, 0)
+                (k, 1, x.col)
+            } else if x.rect[1] <= cols_top[k] {
+                (k, 0, 0)
             } else {
-                (2, 0)
+                (k, 2, 0)
             }
         };
-        band(a).cmp(&band(b)).then(a.rect[1].total_cmp(&b.rect[1]))
+        band(*ka, a).cmp(&band(*kb, b)).then(a.rect[1].total_cmp(&b.rect[1]))
     });
+    let mut blocks: Vec<SrcBlock> = keyed.into_iter().map(|(_, b)| b).collect();
     // A running header/footer stands apart; a line at the top of a column that
     // touches the text under it is the column's text.
     let rects: Vec<([f32; 4], f32)> = blocks.iter().map(|b| (b.rect, b.size)).collect();
@@ -1249,10 +2074,51 @@ mod tests {
                 italic: false,
                 visible: true,
                 rot: 0,
+                font: 0,
+                color: 0,
             });
             cx += 0.5 * size;
         }
         out
+    }
+
+    /// odt-agent: a figure page set in two columns. A small caption across the
+    /// page, labels over the gutter and a footer watermark cross the gutter in
+    /// more rows than `find_gutters` allows; the body-size pass still finds
+    /// it, and no body line joins its neighbour across the gutter.
+    fn two_columns_under_figure(body_lines: usize, caption_lines: usize) -> PageLayout {
+        let mut g = Vec::new();
+        let line = "abcdefghij abcdefghij abcdefghij abcdefg";
+        for k in 0..caption_lines {
+            let y = 40.0 + 10.0 * k as f32;
+            // Real lines break words at different places: shift each line.
+            let text = "Figure caption text running across the whole width of the page here and more.";
+            g.extend(word(60.0, y, &text[(k * 3) % 11..], 8.0));
+        }
+        let top = 50.0 + 10.0 * caption_lines as f32;
+        g.extend(word(230.0, top, "Angioblast", 8.0));
+        g.extend(word(230.0, top + 9.0, "precursors", 8.0));
+        for k in 0..body_lines {
+            let y = top + 30.0 + 12.0 * k as f32;
+            let t = &format!("{}{}", &line[(k * 4) % 9..], &line[..(k * 4) % 9]);
+            g.extend(word(44.0, y, t, 10.0));
+            g.extend(word(256.0, y, t, 10.0));
+        }
+        g.extend(word(236.0, 700.0, "thank you", 7.0));
+        let pg = PageGlyphs { width: 504.0, height: 720.0, glyphs: g, images: Vec::new() };
+        layout(&pg).expect("text page")
+    }
+
+    #[test]
+    fn two_columns_found_despite_figure_text() {
+        for (body, caption) in [(10, 3), (4, 12)] {
+            let l = two_columns_under_figure(body, caption);
+            assert_eq!(l.columns, 2, "body {body}, caption {caption}: {:?}", l.gutters);
+            for b in l.blocks.iter().filter(|b| b.size == 10.0) {
+                assert!(b.rect[2] < 250.0 || b.rect[0] > 250.0, "across the gutter: {:?}", b.rect);
+                assert_eq!(b.lines as usize, body, "one block per column: {}", b.text);
+            }
+        }
     }
 
     /// Two justified columns 12 pt apart; a heading; a reference list with
@@ -1329,5 +2195,74 @@ mod tests {
         assert!(l.blocks[..first_ref]
             .iter()
             .all(|b| b.col == 0 || b.col == usize::MAX));
+    }
+
+    fn page(g: Vec<Glyph>) -> PageGlyphs {
+        PageGlyphs { width: 504.0, height: 720.0, glyphs: g, images: Vec::new() }
+    }
+
+    /// Two columns of prose (10 pt) on top of the page.
+    fn prose_two_columns(g: &mut Vec<Glyph>, rows: usize) {
+        let line = "abcdefghij abcdefghij abcdefghij abcdefg";
+        for k in 0..rows {
+            let y = 60.0 + 12.0 * k as f32;
+            let t = format!("{}{}", &line[(k * 4) % 9..], &line[..(k * 4) % 9]);
+            g.extend(word(44.0, y, &t, 10.0));
+            g.extend(word(256.0, y, &t, 10.0));
+        }
+    }
+
+    /// odt-agent: the gutter of two columns of prose holds only where the
+    /// prose is. A table across the page under it keeps its cells whole (a
+    /// cell crossing the gutter was cut there, or its halves joined to the
+    /// cells beside it), and each column of prose is still one block.
+    #[test]
+    fn table_across_page_under_two_columns() {
+        let mut g = Vec::new();
+        prose_two_columns(&mut g, 12);
+        for r in 0..4 {
+            let y = 250.0 + 24.0 * r as f32;
+            g.extend(word(44.0, y, &format!("Drug {r}"), 8.0));
+            g.extend(word(240.0, y, "Start with 150 mg daily", 8.0));
+            g.extend(word(246.0, y + 10.0, "for three days", 8.0));
+            g.extend(word(380.0, y, "Seizures, insomnia", 8.0));
+        }
+        let l = layout(&page(g)).expect("text page");
+        assert_eq!(l.columns, 2, "{:?}", l.gutters);
+        for b in l.blocks.iter().filter(|b| b.size == 10.0) {
+            assert!(b.rect[2] < 250.0 || b.rect[0] > 250.0, "prose across the gutter: {:?}", b.rect);
+            assert_eq!(b.lines, 12, "one block per column: {}", b.text);
+        }
+        let cells: Vec<&SrcBlock> = l.blocks.iter().filter(|b| b.text.contains("Start with")).collect();
+        assert_eq!(cells.len(), 4, "{:?}", l.blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+        for b in cells {
+            assert_eq!(b.text, "Start with 150 mg daily for three days");
+        }
+    }
+
+    /// odt-agent: a line of prose a third digits ("£20,000 to £30,000
+    /// ($28,400…") beside a table in the other column stays in its paragraph.
+    #[test]
+    fn numbers_in_prose_beside_a_table() {
+        let mut g = Vec::new();
+        let line = "abcdefghij abcdefghij abcdefghij abcdefg";
+        for k in 0..8 {
+            let y = 60.0 + 12.0 * k as f32;
+            let t = if k == 3 { "range of 20,000 to 30,000 (28,400 to 42," } else { line };
+            g.extend(word(44.0, y, t, 10.0));
+        }
+        for k in 0..8 {
+            let y = 60.0 + 12.0 * k as f32;
+            g.extend(word(256.0, y, &format!("{k}a"), 8.0));
+            g.extend(word(300.0, y, "Reviews", 8.0));
+            g.extend(word(380.0, y, &format!("{}", 10 + k), 8.0));
+        }
+        // More prose in the right column below the table: the gutter is real.
+        for k in 0..8 {
+            g.extend(word(256.0, 180.0 + 12.0 * k as f32, line, 10.0));
+        }
+        let l = layout(&page(g)).expect("text page");
+        let b = l.blocks.iter().find(|b| b.text.contains("20,000")).expect("the line");
+        assert_eq!(b.lines, 8, "cut out of its paragraph: {}", b.text);
     }
 }

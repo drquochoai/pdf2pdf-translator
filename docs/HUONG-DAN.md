@@ -107,6 +107,16 @@ pdf2pdf dung "sach.pdf" --song-ngu      # thêm trang gốc trước mỗi trang
 Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3,5`) → file riêng
 `work/<sách>/<tên>.vi.trang-1,3,5.pdf`; file cả quyển không bao giờ bị ghi đè.
 
+**Mục lục (bookmark) 3 cấp** được viết vào PDF mỗi lần dựng: **Chương** = cấp 1, **tiêu đề 1** = cấp 2,
+**tiêu đề 2** = cấp 3 (không sâu hơn).
+- Chương lấy từ mục lục của file gốc: cấp có nhiều tên đánh số nhất ("12 - …", "Chapter 12") là chương; phần
+  (Section/Part) và trang đầu sách (Lời nói đầu…) đứng cùng cấp 1. Tên chương = tiêu đề lớn nhất **đã dịch** trên
+  trang đó, kèm số chương ("12. Đái tháo đường"); nhãn "CHƯƠNG 12" và dòng tác giả bị bỏ qua; chưa dịch → giữ
+  tên gốc.
+- Cấp 2 và 3 = hai cỡ tiêu đề lớn nhất (nhỏ hơn tên chương) có mặt ở nhiều chương, lấy theo thứ tự đọc từ bản
+  dịch; tiêu đề xuống 2 dòng được nối lại.
+- File gốc không có mục lục → dựng từ cỡ chữ tiêu đề (3 cỡ lớn nhất).
+
 ### Tùy chọn khác
 
 | Tùy chọn | Ý nghĩa |
@@ -135,6 +145,8 @@ Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3
 | `ban-dich.json` | `{"58.3": {"t": "bản dịch", "m": "haiku", "g": true}}` — `g` = đã viết gọn một lần. Sửa tay được, rồi `dung`. |
 | `tra-loi/lo-XXXXX-N.json` | câu trả lời thô của từng lần gọi (N = lần thử); `scan-XXXX.json` cho trang scan |
 | `nguon-scan.json` | trang scan do AI đọc: mỗi khối id `<trang>.s<n>`, `bbox` (phần nghìn trang), `kind`, `size`, `lines`, `bold`, `sans`, `text` gốc. Bản dịch nằm trong `ban-dich.json` cùng id. Xoá một trang ở đây = đọc lại trang đó. |
+| `ho-so-sach.json` | **hồ sơ sách**: kiểu chữ (phông + màu + cỡ) nào là chữ thường, tiêu đề cấp mấy, chú thích; cách chia cột hay gặp. Lập trong ~1 giây từ ~240 trang mẫu + mục lục (bookmark), AI xem vài trang mẫu để sửa (`ai_xem_mau`). Dùng khi tách chữ cả cuốn. Xoá file = lập lại (các trang sẽ được tách lại, bản dịch cũ vẫn dùng nếu chữ gốc không đổi). |
+| `ho-so-ai.json`, `ho-so-anh/` | câu trả lời thô và ảnh các trang mẫu AI đã xem |
 | `anh-scan/` | ảnh PNG 150 dpi của trang scan đã gửi cho AI |
 | `nhat-ky.jsonl` | nhật ký, mỗi dòng một sự kiện |
 | `xem/` | ảnh PNG của lệnh `xem` |
@@ -151,6 +163,8 @@ Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3
 | `bat_dau` | đầu lượt dịch | `model`, `doan`, `ky_tu`, `lo` (số lần gọi) |
 | `lo` | mỗi lần gọi xong | `ai` (AI nào dịch), `nhan`/`doan`, `gui_lai`, `in`, `cache_doc`, `cache_ghi`, `out`, `nghi` (token suy nghĩ, phải = 0), `ms` |
 | `lech_so` | bản dịch vẫn lệch số sau khi gửi lại | `key`, `lech` (thiếu/thừa). **Đọc lại đoạn này.** |
+| `bat_thuong` | câu trả lời vẫn lạ sau khi gửi lại: chữ của ngôn ngữ khác (`chu_la`, vd. "筋膜"), dài/ngắn bất thường (`qua_dai`/`qua_ngan`) | `key`, `loi` |
+| `dich_lai_trang` | trang có ≥ 2 bản dịch cũ nằm nhầm khóa → dịch lại cả trang | `trang` |
 | `bo_qua` | id không dịch được sau 3 lần | `keys` — trang đó giữ chữ gốc |
 | `loi` | lỗi một lần gọi (sẽ thử lại) | `loi` |
 | `het_han_muc` | Claude báo hết hạn mức / chưa đăng nhập | chạy lại sau |
@@ -177,6 +191,17 @@ Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3
      "thấy" chữ gốc được giữ lại (số trong bảng, nhãn hình) → đè lên. Nay mọi khối gốc được giữ là **vật cản**;
      và `flow` tính cả giãn ngang như lúc dàn thật (tiêu đề 1 dòng không còn bị tính thành 2 dòng).
 5. **Bảng**: ô cùng cỡ gốc được thống nhất cỡ chữ từ 2 ô trở lên; ô có thể giãn sang phải tới cột kế.
+6. **Câu trả lời lạ** (`bat_thuong`): bản dịch có chữ của hệ chữ khác (Trung, Nhật, Hàn, Kirin, Thái…) mà bản
+   gốc và ngôn ngữ đích không dùng, hoặc dài hơn `2 × gốc + 30` / ngắn hơn 1/3 gốc (gốc ≥ 40 ký tự) → gửi lại
+   kèm nhắc. Bản dịch **đã lưu** sai độ dài (AI trả lời nhầm khóa: "Trial" → nguyên một ô bảng khác) không được
+   in và sẽ được dịch lại; trang có từ 2 chỗ như vậy được dịch lại **cả trang** (`dich_lai_trang`).
+7. **Câu nối qua trang**: đoạn đầu trang bắt đầu bằng chữ thường mà đoạn cuối trang trước chưa hết câu → gửi
+   kèm dấu `KEY+` để AI dịch hai nửa câu cho khớp nhau (như câu nối sang cột kế).
+8. **Tách bố cục** (`pdftext`, `SOURCE_VERSION` 11): khoảng cách giữa các cột chỉ được giữ ở những vùng dọc có
+   bằng chứng hai cột (không dòng nào cắt ngang). Bảng / hình rộng hết trang nằm giữa hai đoạn văn 2 cột không
+   còn làm cả trang thành 1 cột, và chữ của hai cột không bị nối nhầm. Hàng ô bảng nhận ra cả khi chỉ có 2 ô;
+   ô xuống dòng (thụt treo) được nối lại; dòng chữ số trong đoạn văn không bị tách thành ô. Đổi cách tách thì
+   bản dịch cũ vẫn dùng lại theo băm chữ gốc; chỉ đoạn có chữ gốc đổi mới gửi AI.
 
 Gỡ lỗi một trang: `ODT_DEBUG_PAGE=58 pdf2pdf dung "sach.pdf" --trang 58` in từng khối:
 khung gốc, vị trí dàn, cỡ chữ/cỡ gốc, số dòng/số dòng gốc, tràn hay không.
@@ -324,6 +349,25 @@ mkdir D:\tk\codex2  && set CODEX_HOME=D:\tk\codex2 && codex login
 
 pdf2pdf đặt `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `GEMINI_CLI_HOME` cho tiến trình con của khối đó. Thư mục chưa
 có → `kiem-tra` báo lỗi kèm lệnh đăng nhập.
+
+### 9.2b Hồ sơ sách (`[sach] ai_xem_mau`, `so_trang_mau`)
+
+Mỗi cuốn sách có cách trình bày riêng (cỡ chữ tiêu đề, màu, 1–2–3 cột). Trước khi tách chữ, pdf2pdf lập
+`ho-so-sach.json` cho cả cuốn, theo 3 lớp:
+1. **Thống kê** mọi kiểu chữ trên ~240 trang rải đều (nhanh, không tốn token): kiểu nhiều chữ nhất = chữ thường;
+   kiểu to hơn, ngắn, đứng riêng một dòng, xuất hiện ở nhiều trang = tiêu đề; cách chia cột hay gặp.
+2. **Mục lục (bookmark)** của PDF: kiểu chữ trùng tên mục lục = tiêu đề, cấp theo mục lục (thắng thống kê).
+3. **AI xem mẫu** (mặc định bật): gửi `so_trang_mau` ảnh trang (mặc định 4) kèm danh sách kiểu chữ, AI sửa vai trò
+   kiểu nào thống kê đoán sai. Chỉ 1 lần gọi cho cả cuốn; lỗi thì bỏ qua, không thử lại. Không ghi đè mục lục.
+
+Khi tách, hồ sơ quyết định tiêu đề / đoạn văn và giúp nhận ra trang 2 cột mà riêng trang đó không đủ dấu hiệu.
+Sách in từng chương riêng (mỗi chương một bộ phông) thì kiểu chữ = màu + cỡ. Sách scan: hồ sơ rỗng, không gọi AI.
+
+```toml
+[sach]
+ai_xem_mau = true   # false = chỉ thống kê + mục lục
+so_trang_mau = 4    # 1–8 trang
+```
 
 ### 9.3 Giới hạn sức máy (`[may] phan_tram`)
 

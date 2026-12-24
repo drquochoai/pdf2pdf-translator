@@ -33,6 +33,9 @@ pub struct Sach {
     pub chu_trong_hinh: bool,
     pub doc_trang_scan: bool,
     pub viet_gon: bool,
+    /// AI looks at a few sample pages to check the book profile (headings, columns).
+    pub ai_xem_mau: bool,
+    pub so_trang_mau: usize,
     pub song_ngu: bool,
     pub tu_dien: Vec<PathBuf>,
     pub thu_muc_lam_viec: PathBuf,
@@ -47,6 +50,8 @@ impl Default for Sach {
             chu_trong_hinh: false,
             doc_trang_scan: true,
             viet_gon: true,
+            ai_xem_mau: true,
+            so_trang_mau: 4,
             song_ngu: false,
             tu_dien: Vec::new(),
             thu_muc_lam_viec: "work".into(),

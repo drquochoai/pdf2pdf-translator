@@ -43,6 +43,11 @@ doc_trang_scan = true
 # Đoạn dịch dài hơn khung gốc: gửi lại AI một lần để viết gọn (đẹp hơn, tốn thêm chút).
 viet_gon = true
 
+# Trước khi dịch, AI xem vài trang mẫu để kiểm "hồ sơ sách" (kiểu chữ tiêu đề, số cột) mà
+# chương trình tự thống kê. Chỉ làm 1 lần cho mỗi cuốn (lưu ở ho-so-sach.json), tốn ít token.
+ai_xem_mau = true
+so_trang_mau = 4
+
 # Thêm trang gốc trước mỗi trang dịch trong PDF kết quả (bản song ngữ).
 song_ngu = false
 

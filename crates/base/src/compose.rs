@@ -337,7 +337,16 @@ fn flow(r: &PageResult, opts: &ComposeOptions) -> Vec<Option<(f32, f32)>> {
                     1.0,
                     Align::parse(&b.align),
                 );
-                let need = 1.2 * size * f.lines.len().saturating_sub(1) as f32 + 1.05 * size;
+                // odt-agent: at the block's own leading (as `layout::fit`
+                // tries 1.2 down to 1.08 em): counted at 1.2 em, twelve lines
+                // set at 1.14 em "grew" 7 pt and pushed the heading under
+                // them onto its rule.
+                let lead = if b.lines >= 2 {
+                    ((rc[3] - rc[1] - 1.04 * size) / (b.lines - 1) as f32 / size).clamp(1.08, 1.2)
+                } else {
+                    1.2
+                };
+                let need = lead * size * f.lines.len().saturating_sub(1) as f32 + 1.05 * size;
                 (need - (rc[3] - rc[1])).max(0.0)
             })
             .collect();

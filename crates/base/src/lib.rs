@@ -11,6 +11,7 @@ pub mod jsonfix;
 pub mod layout;
 pub mod outline;
 pub mod page;
+pub mod profile;
 pub mod pdftext;
 pub mod render;
 pub mod scanpage;
