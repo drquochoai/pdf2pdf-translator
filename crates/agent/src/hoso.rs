@@ -175,7 +175,7 @@ pub fn ai_check(p: &mut Profile, bytes: Arc<Vec<u8>>, dir: &Path, pool: &Pool, n
     let work = |lane: &crate::pool::Lane, tries: u32| -> Step<u32> {
         match lane.agent.ask(SYSTEM, &user, &schema, &images) {
             Ok(r) => {
-                lane.used(r.input_tokens + r.cache_read + r.cache_write, r.output_tokens);
+                lane.used_reply(&r);
                 log.ev("ho_so_ai", json!({"ai": lane.name, "trang": pages, "in": r.input_tokens, "out": r.output_tokens, "ms": r.ms}));
                 *answer.lock().unwrap() = Some((r.map, lane.agent.label()));
                 Step::Ok(vec![])

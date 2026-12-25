@@ -31,6 +31,10 @@ tep = []
 # Trang nào. "" = cả cuốn.  Ví dụ "1-20,35,40-42"  (áp dụng cho mọi file ở trên)
 trang = ""
 
+# Khi chỉ dịch vài trang (trang khác ""): true = PDF kết quả CHỈ gồm các trang đó (gọn, hay dùng khi thử);
+# false = cả cuốn, các trang không chọn giữ nguyên bản gốc.
+chi_xuat_trang_chon = true
+
 # Ngôn ngữ đích: "vi" = tiếng Việt.
 ngon_ngu = "vi"
 

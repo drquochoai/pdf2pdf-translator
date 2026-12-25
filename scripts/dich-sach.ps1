@@ -45,6 +45,38 @@ if ($stale) {
 if ($Nguon -eq "") { $Nguon = Join-Path $root "sach" }
 if (-not (Test-Path $Nguon)) { New-Item -ItemType Directory -Path $Nguon | Out-Null }
 $only = @()
+# A translated PDF dragged in (X.vi.pdf, X.vi.DO-DANG.pdf, X.vi.trang-3-4.pdf):
+# work on its source book X.pdf. Saved translations are reused, only the
+# missing passages go to the AI, then the PDF is built again.
+$orig = $null
+if (-not (Get-Item $Nguon).PSIsContainer) {
+    $name = (Get-Item $Nguon).Name
+    if ($name -match '^(?<stem>.+?)\.[a-z]{2,3}(\.trang-[0-9,\-]+)?(\.DO-DANG)?\.pdf$') {
+        $stem = $Matches.stem
+        $here = Split-Path -Parent (Resolve-Path $Nguon).Path
+        $cands = @($here, (Split-Path -Parent $here), (Join-Path $root "sach")) | Select-Object -Unique
+        $orig = $null
+        foreach ($d in $cands) {
+            $f = Join-Path $d "$stem.pdf"
+            if (Test-Path -LiteralPath $f) { $orig = $f; break }
+        }
+        $surely = ((Split-Path -Leaf $here) -eq "da-dich") -or ($name -match '\.(DO-DANG|trang-[0-9,\-]+)\.pdf$|\.DO-DANG\.pdf$')
+        if (-not $orig -and -not $surely) {
+            # Just a source book whose name has a dot in it: translate it as is.
+        } elseif (-not $orig) {
+            Write-Host "Đây là bản đã dịch: $name" -ForegroundColor Yellow
+            $orig = (Read-Host "Không thấy sách gốc $stem.pdf — dán đường dẫn file gốc (Enter = thoát)").Trim('"', ' ')
+            if ($orig -eq "" -or -not (Test-Path -LiteralPath $orig)) { Stop-WithMessage "Cần file PDF gốc để dịch tiếp." }
+        }
+    }
+    if ($orig) {
+        Write-Host ""
+        Write-Host "Bản đã dịch: $name" -ForegroundColor Cyan
+        Write-Host "Sách gốc:    $orig" -ForegroundColor Cyan
+        Write-Host "→ Giữ mọi đoạn đã dịch, lấy lại bản dịch AI đã gửi trước đây, chỉ gửi AI các đoạn còn thiếu, rồi dựng lại PDF." -ForegroundColor Cyan
+        $Nguon = $orig
+    }
+}
 if ((Get-Item $Nguon).PSIsContainer) {
     $folder = (Resolve-Path $Nguon).Path
 } else {
@@ -101,14 +133,122 @@ while ($true) {
 }
 
 # --- run: every book; rerun continues where it stopped ---
-Write-Host ""
-& $exe sach $folder @only
-$code = $LASTEXITCODE
 $outDir = Join-Path $folder "da-dich"
-if ($code -ne 0) {
+$statsFile = Join-Path $outDir "thong-ke.json"
+
+function Invoke-Run([string[]]$extra) {
     Write-Host ""
-    Write-Host "Chưa xong hết. Phần đã dịch ĐÃ ĐƯỢC LƯU." -ForegroundColor Yellow
-    Write-Host "Nếu mọi AI báo 'hết hạn mức': đợi vài giờ rồi bấm lại DICH-SACH.bat, Enter — dịch tiếp từ chỗ dừng." -ForegroundColor Yellow
+    & $exe sach $folder @extra | Out-Host
+    return $LASTEXITCODE
 }
-if (Test-Path $outDir) { Start-Process explorer.exe $outDir }
-Read-Host "Bấm Enter để đóng"
+
+# Books of the last run that are not done, from da-dich\thong-ke.json.
+function Get-LastRun {
+    if (-not (Test-Path $statsFile)) { return @() }
+    try { return @((Get-Content $statsFile -Raw -Encoding UTF8 | ConvertFrom-Json).sach) } catch { return @() }
+}
+
+# PDFs of the folder with their state: done (da-dich has <name>.vi.pdf) or not.
+function Show-Pdfs {
+    $list = @(Get-ChildItem -Path $folder -Filter *.pdf -File | Sort-Object Name)
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($list[$i].Name)
+        $done = Test-Path (Join-Path $outDir "$stem.vi.pdf")
+        $tag = if ($done) { "[đã có bản dịch]" } else { "[chưa dịch]" }
+        $color = if ($done) { "Green" } else { "Gray" }
+        Write-Host ("  {0,2}. {1} {2}" -f ($i + 1), $list[$i].Name, $tag) -ForegroundColor $color
+    }
+    return $list
+}
+
+$code = Invoke-Run $only
+while ($true) {
+    $books = Get-LastRun
+    $bad = @($books | Where-Object { $_.trang_thai -ne "xong" })
+    Write-Host ""
+    if ($code -eq 0 -and $bad.Count -eq 0) {
+        Write-Host "=== DỊCH XONG — KHÔNG CÓ LỖI ===" -ForegroundColor Green
+    } else {
+        Write-Host "=== CHƯA XONG HẾT — phần đã dịch ĐÃ ĐƯỢC LƯU ===" -ForegroundColor Yellow
+        foreach ($b in $bad) {
+            $why = if ($b.loi) { $b.loi } elseif ($b.doan_con_thieu -gt 0) { "còn thiếu $($b.doan_con_thieu) đoạn ở $($b.trang_con_thieu) trang" } else { "chưa xong" }
+            Write-Host "  - $($b.ten): $why" -ForegroundColor Yellow
+        }
+        Write-Host "  Nếu AI báo 'hết hạn mức': đợi vài giờ rồi chọn r — dịch tiếp từ chỗ dừng." -ForegroundColor DarkYellow
+    }
+    Write-Host ""
+    Write-Host "  Enter = mở thư mục sách đã dịch"
+    if ($bad.Count -gt 0 -or $code -ne 0) {
+        Write-Host "  r     = CHẠY LẠI: dịch tiếp phần còn thiếu (giữ nguyên phần đã dịch)" -ForegroundColor Cyan
+        Write-Host "  d     = dựng PDF bản dở dang (đoạn chưa dịch giữ nguyên chữ gốc, file .DO-DANG.pdf)"
+        Write-Host "  n     = mở nhật ký của sách chưa xong (nhat-ky.jsonl)"
+    }
+    Write-Host "  f     = dịch file khác trong thư mục này (chọn theo số)"
+    Write-Host "  a     = dịch lại / dịch tiếp TẤT CẢ file trong thư mục"
+    Write-Host "  k     = dịch thư mục hoặc file PDF khác (dán đường dẫn)"
+    Write-Host "  x     = xem lại thống kê lần chạy vừa rồi"
+    Write-Host "  s     = sửa cài đặt"
+    Write-Host "  q     = thoát"
+    $a = (Read-Host "Chọn").Trim().ToLower()
+    switch ($a) {
+        "" { if (Test-Path $outDir) { Start-Process explorer.exe $outDir } }
+        "q" { exit 0 }
+        "r" {
+            $names = @($bad | ForEach-Object { $_.ten })
+            $extra = @()
+            foreach ($n in $names) { $extra += @("--tep", $n) }
+            if ($extra.Count -eq 0) { $extra = $only }
+            $code = Invoke-Run $extra
+        }
+        "d" {
+            $extra = @("--chi-dung")
+            foreach ($b in $bad) { $extra += @("--tep", $b.ten) }
+            $null = Invoke-Run $extra
+            if (Test-Path $outDir) { Start-Process explorer.exe $outDir }
+        }
+        "n" {
+            foreach ($b in $bad) {
+                if ($b.nhat_ky -and (Test-Path $b.nhat_ky)) { Start-Process notepad.exe $b.nhat_ky }
+                else { Write-Host "Không có nhật ký của $($b.ten)$(if ($b.loi) { ': ' + $b.loi })" -ForegroundColor Yellow }
+            }
+        }
+        "f" {
+            Write-Host ""
+            $list = Show-Pdfs
+            $pick = (Read-Host "Số file cần dịch (vd: 2 hoặc 1,3,5; Enter = thôi)").Trim()
+            if ($pick -ne "") {
+                $extra = @()
+                foreach ($n in ($pick -split '[,; ]+' | Where-Object { $_ -match '^\d+$' })) {
+                    $k = [int]$n - 1
+                    if ($k -ge 0 -and $k -lt $list.Count) { $extra += @("--tep", $list[$k].Name) }
+                }
+                if ($extra.Count -gt 0) { $code = Invoke-Run $extra } else { Write-Host "Số không hợp lệ." -ForegroundColor Red }
+            }
+        }
+        "a" { $only = @(); $code = Invoke-Run @() }
+        "k" {
+            $p = (Read-Host "Dán đường dẫn thư mục sách hoặc file PDF (có thể kéo thả vào đây)").Trim('"', ' ')
+            if ($p -ne "" -and (Test-Path $p)) {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath $p
+                exit 0
+            }
+            Write-Host "Không thấy: $p" -ForegroundColor Red
+        }
+        "x" {
+            if (Test-Path $statsFile) {
+                $r = Get-Content $statsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                $t = [TimeSpan]::FromSeconds([double]$r.giay)
+                Write-Host ""
+                Write-Host ("Lần chạy: {0} giờ {1:00} phút {2:00} giây · ≈ {3:N2} USD quy đổi" -f [int][math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds, [double]$r.tong_usd) -ForegroundColor Cyan
+                foreach ($b in $r.sach) {
+                    $bt = [TimeSpan]::FromSeconds([double]$b.giay)
+                    Write-Host ("  {0} — {1} · {2} giờ {3:00} phút {4:00} giây · {5} trang · {6} đoạn (mới {7}, thiếu {8}) · {9} lần gọi AI · token vào {10:N0} / ra {11:N0}" -f `
+                        $b.ten, $b.trang_thai, [int][math]::Floor($bt.TotalHours), $bt.Minutes, $bt.Seconds, $b.trang, $b.doan, $b.doan_dich_moi, $b.doan_con_thieu, `
+                        $b.ai.goi, ([double]$b.ai.token_vao + [double]$b.ai.cache_doc + [double]$b.ai.cache_ghi), [double]$b.ai.token_ra)
+                }
+            } else { Write-Host "Chưa có thống kê." -ForegroundColor Yellow }
+        }
+        "s" { Start-Process notepad.exe $cfg -Wait }
+        default { Write-Host "Không hiểu lựa chọn '$a'." -ForegroundColor Red }
+    }
+}

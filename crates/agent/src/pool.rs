@@ -44,6 +44,11 @@ struct LaneState {
     rests: u32,
     busy_rests: u32,
     fail_streak: u32,
+    /// When the streak last grew: failures of calls started before it belong
+    /// to the same incident (e.g. the PC slept and every running call timed out).
+    last_fail: Option<Instant>,
+    /// Pauses taken for repeated errors; off for the run after `FAIL_RESTS`.
+    fail_rests: u32,
     active: usize,
     calls: u64,
     ok: u64,
@@ -51,6 +56,81 @@ struct LaneState {
     ms: u128,
     tok_in: u64,
     tok_out: u64,
+    fresh_in: u64,
+    cache_read: u64,
+    cache_write: u64,
+    usd: f64,
+}
+
+/// Sums over every lane since the pool started (a book's share = after − before).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Totals {
+    pub calls: u64,
+    pub ok: u64,
+    pub fails: u64,
+    pub fresh_in: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub out: u64,
+    pub usd: f64,
+}
+
+impl Totals {
+    pub fn minus(&self, b: &Totals) -> Totals {
+        Totals {
+            calls: self.calls - b.calls,
+            ok: self.ok - b.ok,
+            fails: self.fails - b.fails,
+            fresh_in: self.fresh_in - b.fresh_in,
+            cache_read: self.cache_read - b.cache_read,
+            cache_write: self.cache_write - b.cache_write,
+            out: self.out - b.out,
+            usd: self.usd - b.usd,
+        }
+    }
+    pub fn add(&mut self, b: &Totals) {
+        self.calls += b.calls;
+        self.ok += b.ok;
+        self.fails += b.fails;
+        self.fresh_in += b.fresh_in;
+        self.cache_read += b.cache_read;
+        self.cache_write += b.cache_write;
+        self.out += b.out;
+        self.usd += b.usd;
+    }
+    pub fn tokens_in(&self) -> u64 {
+        self.fresh_in + self.cache_read + self.cache_write
+    }
+}
+
+/// Pauses for repeated errors before a lane is off for the run (60 s, 2, 4, 8,
+/// 16 min: about half an hour of trying).
+const FAIL_RESTS: u32 = 5;
+
+/// Count a failed call. Calls that were already running when the last failure
+/// was counted are the same incident (one network drop or sleep times out
+/// every running call at once) and do not grow the streak. Four in a row →
+/// pause the lane and retry; off for the run only after `FAIL_RESTS` pauses.
+fn lane_failed(name: &str, s: &mut LaneState, started: Instant, msg: &str) {
+    if s.last_fail.is_some_and(|t| started < t) {
+        return;
+    }
+    let now = Instant::now();
+    s.last_fail = Some(now);
+    s.fail_streak += 1;
+    if s.fail_streak < 4 {
+        return;
+    }
+    s.fail_streak = 0;
+    s.fail_rests += 1;
+    if s.fail_rests > FAIL_RESTS {
+        s.off = Some(format!("lỗi liên tiếp: {msg}"));
+        eprintln!("\n[{name}] vẫn lỗi sau {FAIL_RESTS} lần nghỉ — ngừng AI này. Lỗi cuối: {}", short(msg));
+    } else {
+        let d = Duration::from_secs(60 << (s.fail_rests - 1));
+        s.paused_until = Some(now + d);
+        eprintln!("\n[{name}] lỗi 4 lần liên tiếp — nghỉ {} giây rồi thử lại. Lỗi cuối: {}", d.as_secs(), short(msg));
+    }
 }
 
 enum Ready {
@@ -61,6 +141,15 @@ enum Ready {
 
 impl Lane {
     /// Tokens a call used (for `token_moi_phut`) and totals.
+    pub fn used_reply(&self, r: &claude::Reply) {
+        self.used(r.input_tokens + r.cache_read + r.cache_write, r.output_tokens);
+        let mut s = self.st.lock().unwrap();
+        s.fresh_in += r.input_tokens;
+        s.cache_read += r.cache_read;
+        s.cache_write += r.cache_write;
+        s.usd += r.cost_usd;
+    }
+
     pub fn used(&self, input: u64, output: u64) {
         let mut s = self.st.lock().unwrap();
         s.tokens.push_back((Instant::now(), input + output));
@@ -437,16 +526,13 @@ impl Pool {
                                     Step::Ok(_) => {
                                         s.ok += 1;
                                         s.fail_streak = 0;
+                                        s.fail_rests = 0;
                                         s.busy_rests = 0;
                                     }
                                     Step::Fail(_, m) => {
                                         s.fails += 1;
-                                        s.fail_streak += 1;
-                                        wait_after = Duration::from_secs(3 * s.fail_streak as u64);
-                                        if s.fail_streak >= 4 {
-                                            s.off = Some(format!("lỗi liên tiếp: {m}"));
-                                            eprintln!("\n[{}] lỗi {} lần liên tiếp — tạm ngừng AI này. Lỗi cuối: {}", lane.name, s.fail_streak, short(m));
-                                        }
+                                        lane_failed(&lane.name, &mut s, t0, m);
+                                        wait_after = Duration::from_secs(3 * s.fail_streak.max(1) as u64);
                                     }
                                     _ => s.fails += 1,
                                 }
@@ -476,6 +562,22 @@ impl Pool {
     }
 
     /// Per-lane totals (for the log and the screen).
+    pub fn totals(&self) -> Totals {
+        let mut t = Totals::default();
+        for l in &self.lanes {
+            let s = l.st.lock().unwrap();
+            t.calls += s.calls;
+            t.ok += s.ok;
+            t.fails += s.fails;
+            t.fresh_in += s.fresh_in;
+            t.cache_read += s.cache_read;
+            t.cache_write += s.cache_write;
+            t.out += s.tok_out;
+            t.usd += s.usd;
+        }
+        t
+    }
+
     pub fn report(&self) -> Vec<serde_json::Value> {
         self.lanes
             .iter()
@@ -591,6 +693,34 @@ mod tests {
         });
         assert!(ok);
         assert_eq!(seen.into_inner().unwrap().iter().filter(|&&j| j == 1).count(), 4);
+    }
+
+    #[test]
+    fn a_burst_of_failures_is_one_incident_and_only_pauses() {
+        let l = lane("a", 10, false);
+        let mut s = LaneState::default();
+        // Ten running calls time out together (the PC slept): streak 1, lane on.
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..10 {
+            lane_failed(&l.name, &mut s, started, "quá 600 giây");
+        }
+        assert_eq!(s.fail_streak, 1);
+        assert!(s.off.is_none() && s.paused_until.is_none());
+        // Four separate failures in a row: a pause, not off.
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(2));
+            lane_failed(&l.name, &mut s, Instant::now(), "x");
+        }
+        assert!(s.off.is_none());
+        assert!(s.paused_until.is_some());
+        assert_eq!(s.fail_rests, 1);
+        // Off only after FAIL_RESTS pauses.
+        for _ in 0..4 * FAIL_RESTS {
+            std::thread::sleep(Duration::from_millis(2));
+            lane_failed(&l.name, &mut s, Instant::now(), "x");
+        }
+        assert!(s.off.is_some());
     }
 
     #[test]

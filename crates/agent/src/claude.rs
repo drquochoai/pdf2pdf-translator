@@ -201,6 +201,12 @@ impl Agent {
     /// One request; `images` (PNG files) go with it for the vision pass on
     /// scanned pages.
     pub fn ask(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+        let mut r = self.ask_raw(system, user, schema, images)?;
+        r.map = clean_keys(std::mem::take(&mut r.map));
+        Ok(r)
+    }
+
+    fn ask_raw(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
         match self.ai {
             Ai::Claude => self.ask_claude(system, user, schema, images),
             Ai::Codex => self.ask_codex(system, user, schema, images),
@@ -538,10 +544,20 @@ impl Agent {
             let _ = se.read_to_string(&mut s);
             s
         });
+        // A 200 ms nap that took far longer means the PC slept: that time
+        // does not count toward the timeout (else every running call "times
+        // out" at once on wake-up).
+        let mut slept = Duration::ZERO;
+        let mut last = Instant::now();
         let status = loop {
+            let gap = last.elapsed();
+            if gap > Duration::from_secs(20) {
+                slept += gap;
+            }
+            last = Instant::now();
             match child.try_wait() {
                 Ok(Some(s)) => break s,
-                Ok(None) if t0.elapsed() > self.timeout => {
+                Ok(None) if t0.elapsed().saturating_sub(slept) > self.timeout => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(CallError::Other(format!("quá {} giây", self.timeout.as_secs())));
@@ -556,6 +572,52 @@ impl Agent {
 
 fn abs(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Models often copy the label of a passage into its key: "391.4|h|22",
+/// "391.3+", "[391.5|164]" instead of "391.5". Those answers were dropped as
+/// missing (a quarter of a batch at times) and the passages printed in English.
+/// A key that starts with a passage id ("<page>.<id>", "<page>.s<n>") is cut
+/// back to that id; an exact key wins over a cleaned one. Other keys stay.
+pub fn clean_keys(map: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    fn id_of(k: &str) -> Option<&str> {
+        let k = k.trim().trim_start_matches('[');
+        let b = k.as_bytes();
+        let mut i = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == 0 || b.get(i) != Some(&b'.') {
+            return None;
+        }
+        let mut j = i + 1;
+        if b.get(j) == Some(&b's') {
+            j += 1;
+        }
+        let d0 = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        // The id must end there: "12.3" in "12.34" is not "12.3".
+        if j == d0 || b.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.') {
+            return None;
+        }
+        Some(&k[..j])
+    }
+    let mut out = serde_json::Map::with_capacity(map.len());
+    let mut moved = Vec::new();
+    for (k, v) in map {
+        match id_of(&k) {
+            Some(id) if id != k => moved.push((id.to_string(), v)),
+            _ => {
+                out.insert(k, v);
+            }
+        }
+    }
+    for (id, v) in moved {
+        out.entry(id).or_insert(v);
+    }
+    out
 }
 
 fn as_map(text: &str) -> Result<serde_json::Map<String, Value>, CallError> {
@@ -705,6 +767,22 @@ pub fn ensure_dir(p: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copied_labels_in_keys_are_cut_back_to_the_id() {
+        let m: serde_json::Map<String, Value> = serde_json::from_str(
+            r#"{"391.3+":"a","391.4|h|22":"b","[391.5|164]":"c","391.6":"exact","391.6|9":"dup","12.s3|1":"d","12.34":"e","styles":"x"}"#,
+        )
+        .unwrap();
+        let m = clean_keys(m);
+        assert_eq!(m["391.3"], "a");
+        assert_eq!(m["391.4"], "b");
+        assert_eq!(m["391.5"], "c");
+        assert_eq!(m["391.6"], "exact");
+        assert_eq!(m["12.s3"], "d");
+        assert_eq!(m["12.34"], "e");
+        assert!(m.contains_key("styles") && !m.contains_key("12.3"));
+    }
+
     use super::*;
 
     #[test]

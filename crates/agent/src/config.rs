@@ -29,6 +29,9 @@ pub struct Config {
 pub struct Sach {
     pub tep: Vec<String>,
     pub trang: String,
+    /// With `trang` set: the PDF holds only those pages (true) or the whole
+    /// book with the others left as they are (false).
+    pub chi_xuat_trang_chon: bool,
     pub ngon_ngu: String,
     pub chu_trong_hinh: bool,
     pub doc_trang_scan: bool,
@@ -46,6 +49,7 @@ impl Default for Sach {
         Sach {
             tep: Vec::new(),
             trang: String::new(),
+            chi_xuat_trang_chon: true,
             ngon_ngu: "vi".into(),
             chu_trong_hinh: false,
             doc_trang_scan: true,
@@ -244,7 +248,13 @@ pub fn api_key(name: &str) -> Option<String> {
 /// Short Vietnamese summary for the menu.
 pub fn summary(c: &Config) -> String {
     let files = if c.sach.tep.is_empty() { "mọi PDF".to_string() } else { c.sach.tep.join(", ") };
-    let pages = if c.sach.trang.is_empty() { "cả cuốn".to_string() } else { c.sach.trang.clone() };
+    let pages = if c.sach.trang.is_empty() {
+        "cả cuốn".to_string()
+    } else if c.sach.chi_xuat_trang_chon {
+        format!("{} (PDF chỉ gồm các trang này)", c.sach.trang)
+    } else {
+        format!("{} (PDF cả cuốn)", c.sach.trang)
+    };
     let mut s = format!(
         "  Sách: {files} · trang: {pages} · ngôn ngữ: {} · dùng tối đa {}% máy\n  AI:",
         c.sach.ngon_ngu, c.may.phan_tram

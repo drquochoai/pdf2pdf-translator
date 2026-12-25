@@ -54,7 +54,8 @@ Trong cửa sổ đen, gõ `s` để mở file cài đặt (`cau-hinh.toml`) b�
 
 - `ngon_ngu = "vi"` → ngôn ngữ đích. Ví dụ `"en"` tiếng Anh, `"fr"` tiếng Pháp, `"ru"` tiếng Nga, `"de"` tiếng Đức.
 - `trang = ""` → cả cuốn. `trang = "1,3,5"` hoặc `"10-20"` → chỉ các trang đó. Phần này ra **file riêng**
-  (`ten-sach.vi.trang-1,3,5.pdf`), không bao giờ ghi đè bản dịch cả cuốn.
+  (`ten-sach.vi.trang-1,3,5.pdf`), không bao giờ ghi đè bản dịch cả cuốn. Mặc định file này **chỉ gồm các trang
+  đã chọn** (`chi_xuat_trang_chon = true`); đặt `false` để ra cả cuốn, trang không chọn giữ bản gốc.
 - Có cả Claude lẫn ChatGPT? Đổi `bat = false` thành `bat = true` ở khối AI đó: các AI **dịch cùng lúc**, nhanh hơn.
 
 Lưu (Ctrl+S), đóng Notepad, gõ `t` để kiểm tra lại.
@@ -78,6 +79,8 @@ Rồi làm từ **Bước 2** ở trên. Lần đầu bấm `DICH-SACH.bat`, má
 
 Dùng dòng lệnh: `target\release\pdf2pdf.exe --help`.
 Hướng dẫn đầy đủ: [docs/HUONG-DAN.md](docs/HUONG-DAN.md) · hướng dẫn nhanh: [HUONG-DAN-NHANH.md](HUONG-DAN-NHANH.md).
+Câu hỏi thường gặp (menu sau khi dịch, thống kê, dịch nốt sách còn sót chữ, thử vài trang, để máy chạy qua đêm…):
+[HUONG-DAN-NHANH.md → Câu hỏi thường gặp](HUONG-DAN-NHANH.md#câu-hỏi-thường-gặp--bấm-vào-câu-hỏi-để-mở).
 
 ---
 

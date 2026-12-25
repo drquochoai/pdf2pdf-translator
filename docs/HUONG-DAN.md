@@ -94,6 +94,23 @@ pdf2pdf dich "sach.pdf"
 
 - Chạy lại **đúng lệnh này** bất cứ lúc nào: chỉ dịch các id chưa có. Hết hạn mức Claude → chương trình tự
   dừng êm, giữ phần đã dịch, báo chạy lại sau.
+- Đoạn AI trả thiếu được gửi lại tối đa 4 lần (lô chia nhỏ dần), rồi gom dịch bù thêm 2 vòng. Còn thiếu thì
+  **không dựng PDF** (để khỏi lẫn tiếng Anh) — chạy lại để dịch tiếp; muốn xem bản dở dang: `pdf2pdf dung …` hoặc
+  `pdf2pdf sach <thư mục> --chi-dung` (file `.DO-DANG.pdf`).
+- Trước khi gửi AI, chương trình **lấy lại** bản dịch AI đã gửi trước đây mà bị bỏ (nằm trong `tra-loi/`):
+  chỉ tin một file trả lời khi ≥ 90 % câu trong đó vẫn khớp chữ gốc hiện tại (độ dài, số liệu). Chạy riêng:
+  `pdf2pdf lay-lai x.pdf` (không gọi AI).
+- Kéo thả **bản đã dịch** (`X.vi.pdf`, `X.vi.DO-DANG.pdf`, `X.vi.trang-…pdf`) vào DICH-SACH.bat: tìm sách gốc
+  `X.pdf` (cùng thư mục, thư mục trên `da-dich`, hoặc `sach/`; không thấy thì hỏi), giữ mọi đoạn đã dịch, chỉ gửi
+  AI các đoạn còn thiếu, rồi dựng lại PDF.
+- `chi_xuat_trang_chon = true` (mặc định, trong `[sach]`): khi `trang` khác "", PDF kết quả chỉ gồm các trang đó;
+  `false` = cả cuốn, trang không chọn giữ bản gốc. Lệnh `dung`: thêm `--ca-cuon` để xuất cả cuốn.
+- Đang dịch thì máy không tự ngủ. Lỗi tạm thời (mạng rớt, quá giờ) → AI nghỉ 1–16 phút rồi thử lại, không bỏ cuộc.
+- Dịch xong in **THỐNG KÊ LẦN CHẠY**: thời gian (giờ phút giây), trang, đoạn (mới / đã có / còn thiếu), ký tự,
+  lần gọi AI, token vào/ra/cache, USD quy đổi, tốc độ, từng AI. Lệnh `sach` còn ghi `da-dich/thong-ke.json`.
+- DICH-SACH.bat sau khi dịch có menu: mở thư mục kết quả · `r` chạy lại phần thiếu · `d` dựng bản dở dang ·
+  `n` mở nhật ký · `f` chọn file khác theo số · `a` cả thư mục · `k` thư mục/file khác · `x` xem thống kê ·
+  `s` sửa cài đặt · `q` thoát.
 - `--song-song 2` (mặc định): số lần gọi cùng lúc. Gói Pro nên để 1–2; Max có thể 3–4.
 - `--lo 9000`: ký tự mỗi lần gọi. Lớn hơn = ít lần gọi (ít token khung) nhưng mỗi lần lâu hơn.
 
@@ -105,7 +122,11 @@ pdf2pdf dung "sach.pdf" --song-ngu      # thêm trang gốc trước mỗi trang
 ```
 
 Kết quả: `work/<sách>/<tên>.vi.pdf`. Chỉ chọn vài trang (`--trang 1,3,5`) → file riêng
-`work/<sách>/<tên>.vi.trang-1,3,5.pdf`; file cả quyển không bao giờ bị ghi đè.
+`work/<sách>/<tên>.vi.trang-1,3,5.pdf`; file cả quyển không bao giờ bị ghi đè. `dung` chỉ dựng các trang chọn;
+thêm `--ca-cuon` để ra cả cuốn (trang không chọn giữ bản gốc). Lệnh `sach` theo `chi_xuat_trang_chon` trong file cài đặt.
+
+> Câu hỏi thực tế từng tính năng (menu sau khi dịch, thống kê, kéo thả PDF đã dịch để dịch nốt, thử vài trang…):
+> [HUONG-DAN-NHANH.md → Câu hỏi thường gặp](../HUONG-DAN-NHANH.md#câu-hỏi-thường-gặp--bấm-vào-câu-hỏi-để-mở).
 
 **Mục lục (bookmark) 3 cấp** được viết vào PDF mỗi lần dựng: **Chương** = cấp 1, **tiêu đề 1** = cấp 2,
 **tiêu đề 2** = cấp 3 (không sâu hơn).
@@ -301,6 +322,7 @@ pdf2pdf kiem-tra sach                       # kiểm file + máy + gọi thử t
 pdf2pdf kiem-tra sach --khong-goi           # chỉ kiểm file, chương trình, khóa — không gọi AI
 pdf2pdf sach sach                           # dịch mọi sách theo file cài đặt (DICH-SACH.bat gọi lệnh này)
 pdf2pdf sach sach --thu                     # thử bố cục, không AI
+pdf2pdf sach sach --chi-dung                # không AI: dựng PDF từ bản dịch đã lưu
 pdf2pdf dich x.pdf --trang 1-5 --cau-hinh sach/cau-hinh.toml
 ```
 
