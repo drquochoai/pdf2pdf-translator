@@ -47,7 +47,7 @@ Có 5 tab (bấm vào tên tab, hoặc phím `Tab` / `0` `1` `2` `3` `4`). Tab 1
 
 Tài khoản lưu ở **`tai-khoan.toml`** cạnh `pdf2pdf.exe`: thêm một lần, mọi dự án đều dùng được. Cài đặt
 riêng của dự án lưu ở **`cau-hinh.toml`** trong thư mục dự án (`kho\du-an\<mã>`; tab 4 → *File cài đặt dự án này*). (File cài đặt cũ có các khối `[[ai]]`: lần đầu mở,
-máy tự chuyển chúng sang `tai-khoan.toml`.)
+máy tự chuyển chúng sang `tai-khoan.toml`.) 
 
 Xong. Máy tự dịch từ đầu tới cuối, hết file này sang file khác. Cứ để đó, không cần làm gì.
 
