@@ -1,0 +1,4 @@
+# The Windows program carries the C runtime inside (a new PC needs no
+# "Visual C++ Redistributable" to start pdf2pdf.exe).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

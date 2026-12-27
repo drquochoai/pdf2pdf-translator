@@ -158,7 +158,47 @@ thêm `--ca-cuon` để ra cả cuốn (trang không chọn giữ bản gốc). 
 
 ---
 
-## 3. Thư mục làm việc `work/<tên-sách>-<mã>/`
+## 3a. Dự án (bộ sách)
+
+Một **dự án** gom nhiều thư mục / file PDF ở bất cứ đâu trên máy (chỉ ghi đường dẫn, không chép file), có cài
+đặt dịch riêng và thư mục bản dịch riêng: `kho/du-an/<mã da-xxxxxx>/` (`du-an.toml`, `cau-hinh.toml`,
+`da-dich/<nhãn nguồn>/<thư mục con>/…`). Sách trong dự án có khóa `"<nhãn nguồn>/<đường dẫn con>"` (nhãn = tên
+thư mục nguồn). Thư mục sách kiểu cũ (`sach/` có `cau-hinh.toml`) tự thành dự án lần đầu mở / chạy.
+
+Màn hình cài đặt (DICH-SACH.bat), tab **0 Dự án**: danh sách dự án với % đã dịch; Enter = mở; `n` = dự án mới;
+ô `[ ]` = đánh dấu để **F5 dịch dự án đang mở rồi các dự án đánh dấu, lần lượt, một hàng đợi AI chung** (chạy cả
+đêm); bên phải: tên, nguồn (Del = bỏ khỏi dự án), `a` = thêm thư mục / PDF (hoặc kéo thả vào cửa sổ).
+
+| Lệnh | Việc |
+|---|---|
+| `pdf2pdf du-an` | các dự án, mỗi dự án bao nhiêu sách xong / dở / chưa |
+| `pdf2pdf du-an tao "Mạch máu" --nguon D:\Sach\MachMau` | tạo dự án (mã tự tạo) |
+| `pdf2pdf du-an them "Mạch máu" E:\Them\a.pdf` | thêm thư mục (cả thư mục con) / file |
+| `pdf2pdf du-an xem "Mạch máu"` | từng sách và tiến độ |
+| `pdf2pdf du-an chay ["Mạch máu" …] [--tat-ca] [--tep <khóa>]` | dịch; không tên = các dự án F5 vừa chọn / đã đánh dấu / mở gần nhất |
+| `pdf2pdf giao-dien [thư mục | pdf]` | màn hình cài đặt của dự án chứa nó (không ghi = dự án mở lần trước) |
+
+Sau mỗi lần chạy: `da-dich/thong-ke.json` trong từng dự án và `lan-chay-cuoi.json` cạnh `DICH-SACH.bat`.
+
+## 3. Kho sách: thư mục làm việc của từng sách `kho/sach/<mã>/`
+
+Mỗi sách có **một** thư mục tiến trình, đặt theo mã băm nội dung file PDF (16 ký tự = `doc` trong `nguon.json`),
+không theo tên: đổi tên file, dời sang thư mục khác, kéo vào dự án khác → vẫn nhận ra, dịch tiếp chỗ cũ.
+`sach.json` ghi tên lần cuối và các đường dẫn đã gặp.
+
+| Lệnh | Việc |
+|---|---|
+| `pdf2pdf kho` | xem các kho, mỗi kho bao nhiêu sách |
+| `pdf2pdf kho chuyen` | chuyển hết sách kiểu cũ ở `work/<tên>-<mã>/` vào kho (không chuyển thì chương trình tự chuyển từng sách khi dịch tới) |
+| `pdf2pdf kho doi-cho D:\Kho-sach` | dời kho sang thư mục khác (trống / chưa có). Cùng ổ: tức thì; khác ổ: chép, kiểm đủ rồi mới xóa bản cũ |
+| `pdf2pdf kho them phu E:\Kho-2 [--mac-dinh]` | thêm một kho (ví dụ kho mang từ máy khác); sách đã có được tìm ở mọi kho |
+| `pdf2pdf kho mac-dinh phu` | sách mới vào kho `phu` |
+
+Danh sách kho: `kho.toml` cạnh chương trình (chưa có = một kho `kho/`). `--thu-muc` (hay `thu_muc_lam_viec`)
+khác `work` = một kho riêng ở thư mục đó (dùng khi thử). Các file chung của máy (`.ai-trong/`,
+`han-muc-ngay.json`, `du-an-truoc.txt`) vẫn ở `work/`.
+
+Trong một thư mục sách:
 
 | File | Nội dung |
 |---|---|
@@ -297,19 +337,62 @@ Thiết kế:
 
 ## 9. File cài đặt và chạy nhiều AI song song
 
+### 9.0 Màn hình cài đặt (`pdf2pdf giao-dien <thư mục>`)
+
+DICH-SACH.bat mở màn hình này trước khi dịch: tab, ô đánh dấu, danh sách chọn, ô nhập chữ; bấm chuột hoặc phím
+(↑↓ chọn dòng, ←→ đổi giá trị / tăng giảm số, Space/Enter, Tab đổi tab, F5 dịch, F6 kiểm tra, Esc thoát). Mỗi
+thay đổi **lưu ngay**: tài khoản vào `tai-khoan.toml`, phần còn lại vào `cau-hinh.toml` của sách (giữ nguyên
+các dòng ghi chú). Mã thoát: 0 = dịch ngay, 3 = thoát.
+
+- **Tài khoản dùng chung**: `tai-khoan.toml` cạnh `pdf2pdf.exe` (bản tải về) hoặc ở thư mục mã nguồn (bản tự
+  dựng); biến `PDF2PDF_HOME` đổi chỗ này. Thư mục sách nào cũng dùng bảng này. Không lên git.
+- **Thêm tài khoản** Claude/Codex/Gemini: tài khoản mặc định của máy đã có thì tài khoản mới tự có thư mục đăng
+  nhập riêng `dang-nhap\<tên>` và máy mở cửa sổ đăng nhập (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` /
+  `GEMINI_CLI_HOME` trỏ vào đó). Trạng thái "đã đăng nhập" đọc từ file đăng nhập, tự cập nhật.
+- **Model**: Claude/Gemini có danh sách sẵn; Codex lấy danh sách từ `models_cache.json` của chính Codex; luôn gõ
+  được tên khác.
+- **Khóa API** (loại api): nhập trong màn hình, ghi vào `khoa-api.env` (không hiện ra, không vào file cài đặt).
+- **Sách này dùng tài khoản nào**: `[sach] tai_khoan = []` = các tài khoản đang bật chung; ghi tên = chỉ các tài
+  khoản đó (kể cả đang tắt chung).
+- File sách cũ có `[[ai]]`: lần đọc đầu tiên, các khối được chuyển sang `tai-khoan.toml` (trùng thư mục đăng
+  nhập / dịch vụ thì bỏ qua) và trong file sách thành dòng ghi chú.
+
+### 9.0b Màn hình lúc đang dịch (`pdf2pdf sach`)
+
+Khi dịch, cửa sổ chuyển sang màn hình chạy (không còn hàng trăm dòng tiến độ): sách đang dịch + thanh tiến độ
+(`Trang scan 409/600 (68%) · 14:20 · còn ~6:41`), bảng tài khoản AI (trạng thái, đang chạy / tối đa, số lần gọi,
+lỗi, token), danh sách sách và nhật ký. Phím:
+
+| Phím | Việc |
+|---|---|
+| `P` / Space | Tạm dừng / chạy tiếp: không gửi lượt mới, lượt đang chạy vẫn **chờ về và được lưu**. Thanh trên báo khi không còn lượt nào đang chạy (an toàn để đóng). |
+| `S` | Dừng êm: chờ mọi lượt đang chạy về (lưu hết) rồi kết thúc. Bấm lại để hủy. |
+| `Ctrl+C` / `Q` | Lần 1 = dừng êm; lần 2 = thoát ngay (mất các lượt đang chạy, phần đã về vẫn còn). |
+| `↑` `↓` rồi `X` | Bỏ / lấy lại một sách trong danh sách. Sách đang dịch: chờ lượt đang chạy về rồi sang sách sau (lần sau dịch tiếp chỗ dở). |
+| `C` | Mở màn hình cài đặt ở cửa sổ mới. |
+
+Sửa cài đặt khi đang dịch (cửa sổ `C`, hoặc DICH-SACH.bat mở thêm): file được đọc lại sau vài giây.
+- Áp dụng **ngay**: bật / tắt tài khoản (bật lại một tài khoản đã ngừng vì hết hạn mức thì nó làm tiếp), đọc trang
+  scan, dự phòng, số song song; "Đọc trang scan", "Viết gọn" của sách.
+- Áp dụng **từ sách sau**: tài khoản mới thêm, danh sách sách (bỏ dấu một sách ở tab 3 = bỏ sách đó), các cài
+  đặt khác của sách.
+- Một thư mục chỉ chạy một lần một lúc (`da-dich/.dang-chay.json`); bấm dịch ở cửa sổ thứ hai chỉ báo là đang chạy.
+- Không phải cửa sổ console (chuyển ra file): không có màn hình, một dòng tiến độ mỗi phút. `PDF2PDF_MAN_HINH=0`
+  = tắt màn hình, dùng một dòng tiến độ ghi đè tại chỗ.
+
 ### 9.1 File `cau-hinh.toml` — mỗi dự án một file
 
 Một **dự án** = một thư mục sách. File cài đặt nằm ngay trong đó: `sach/cau-hinh.toml`. Mẫu có giải thích
-từng dòng: [`cau-hinh.mau.toml`](../cau-hinh.mau.toml). File gồm 4 phần:
+từng dòng: [`cau-hinh.mau.toml`](../cau-hinh.mau.toml). File gồm 3 phần (tài khoản AI ở `tai-khoan.toml`):
 
 | Phần | Nội dung |
 |---|---|
 | `[sach]` | file nào (`tep`), trang nào (`trang`), ngôn ngữ, chữ trong hình, trang scan, viết gọn, song ngữ, từ điển |
-| `[may]` | `phan_tram` — dùng tối đa bao nhiêu % CPU/RAM (mặc định **80**); khoảng cách khởi động |
+| `[may]` | `phan_tram` — cả máy (gồm chương trình chạy nền) được dùng tối đa bao nhiêu % CPU/RAM (mặc định **90**); khoảng cách khởi động |
 | `[dich]` | cỡ lô, tự chia lô nhỏ khi ít trang, giới hạn giây, suy nghĩ, khuôn JSON |
-| `[[ai]]` (nhiều khối) | mỗi khối một AI: loại, model, song song, giới hạn/phút/ngày, dự phòng… |
+| `tai-khoan.toml`: `[[ai]]` | mỗi khối một tài khoản AI: loại, model, song song, giới hạn/phút/ngày, dự phòng… (dùng chung) |
 
-Mọi mục đều có mặc định: file rỗng = Claude, 80 % máy. Gõ sai tên mục → báo lỗi kèm **số dòng** (không bỏ qua
+Mọi mục đều có mặc định: file rỗng = Claude, cả máy tối đa 90 %. Gõ sai tên mục → báo lỗi kèm **số dòng** (không bỏ qua
 lặng lẽ). Notepad lưu UTF-8 có BOM cũng đọc được.
 
 Lệnh:
@@ -344,8 +427,13 @@ lô 1..N  ──►  ├─ codex  × 4 ─┤  ──► ban-dich.json (mỗi i
   `work/han-muc-ngay.json`), `lo_toi_da` (lô to hơn được cắt, phần còn lại trả về hàng đợi).
 - **Quá tải / gọi nhanh quá** (HTTP 429, "rate limit", "overloaded"): AI đó nghỉ 20 s, 40 s, 80 s… (tối đa 5 phút),
   lô trả về hàng đợi cho AI khác. 6 lần liên tiếp → ngừng AI đó.
-- **Hết hạn mức** (usage limit, quota, chưa đăng nhập): `nghi_giay = 0` (mặc định cho CLI) → ngừng AI đó tới hết
-  lần chạy; `nghi_giay = 60` (mặc định cho API) → nghỉ 60, 120, 240 s rồi thử lại, sau 3 lần thì ngừng.
+- **Hết hạn mức** (usage limit, quota): `[dich] cho_han_muc = true` (mặc định) → AI đó **chờ tới giờ hạn mức hồi**
+  rồi dịch tiếp, không ngừng. Giờ hồi: Claude hỏi thẳng hạn mức tài khoản (5 giờ / tuần, cùng số liệu `/usage`);
+  Codex đọc `rate_limits` trong nhật ký phiên Codex; còn lại đọc câu báo lỗi ("try again in 2h", "resets 3am",
+  mốc giờ unix…); không rõ → thử lại sau `nghi_giay` giây (nếu > 0) hoặc `kiem_lai_phut` (mặc định 30) phút.
+  `moi_ngay` hết → chờ sang ngày mới. Chưa đăng nhập / sai khóa → ngừng AI đó (chờ cũng vô ích).
+  `cho_han_muc = false` → kiểu cũ: `nghi_giay = 0` ngừng AI đó; `nghi_giay = 60` nghỉ 60, 120, 240 s, 3 lần thì ngừng.
+- `pdf2pdf han-muc` (phím `h` ở màn hình cài đặt / menu): in % đã dùng và giờ hồi của mọi tài khoản Claude / Codex.
 - **Lỗi thường** 4 lần liên tiếp (sai model, chương trình hỏng) → ngừng AI đó, lô sang AI khác.
 - `du_phong = true`: AI chỉ làm khi mọi AI chính đều đang nghỉ/ngừng — hợp với API miễn phí ít hạn mức.
 - Chỉ dừng khi **mọi** AI đều ngừng; phần đã dịch luôn được lưu, chạy lại là làm tiếp.
@@ -359,10 +447,10 @@ Chất lượng: system prompt, từ điển (`glossary/`) và bước thống n
 nên văn phong khá đều. Model yếu (API miễn phí nhỏ) dịch kém hơn → để `du_phong = true` hoặc `song_song = 1`.
 Bị lệch số vẫn được bắt và gửi lại như cũ (lần gửi lại có thể rơi vào AI khác).
 
-**Nhiều tài khoản** (2 gói Claude, 3 tài khoản ChatGPT…): mỗi tài khoản là một khối `[[ai]]` riêng, `ten` khác
-nhau, thêm `tai_khoan = 'D:\tk\claude2'` (thư mục đăng nhập riêng). Các khối cùng lấy lô từ hàng đợi chung nên tự
-chia đều; tài khoản nào hết hạn mức thì ngừng riêng tài khoản đó, các tài khoản khác chạy tiếp. Đăng nhập một lần
-cho mỗi thư mục (cmd):
+**Nhiều tài khoản** (2 gói Claude, 3 tài khoản ChatGPT…): màn hình cài đặt, tab Tài khoản AI, `+ Thêm` (mục 9.0).
+Mỗi tài khoản là một khối `[[ai]]` trong `tai-khoan.toml`, `ten` khác nhau, `tai_khoan` = thư mục đăng nhập riêng
+(đường dẫn tương đối tính từ thư mục chương trình). Các khối cùng lấy lô từ hàng đợi chung nên tự chia đều; tài
+khoản nào hết hạn mức thì ngừng riêng tài khoản đó, các tài khoản khác chạy tiếp. Đăng nhập bằng tay (cmd):
 
 ```
 mkdir D:\tk\claude2 && set CLAUDE_CONFIG_DIR=D:\tk\claude2 && claude      (rồi gõ /login, chọn tài khoản 2)
@@ -379,7 +467,7 @@ Mỗi cuốn sách có cách trình bày riêng (cỡ chữ tiêu đề, màu, 1
 1. **Thống kê** mọi kiểu chữ trên ~240 trang rải đều (nhanh, không tốn token): kiểu nhiều chữ nhất = chữ thường;
    kiểu to hơn, ngắn, đứng riêng một dòng, xuất hiện ở nhiều trang = tiêu đề; cách chia cột hay gặp.
 2. **Mục lục (bookmark)** của PDF: kiểu chữ trùng tên mục lục = tiêu đề, cấp theo mục lục (thắng thống kê).
-3. **AI xem mẫu** (mặc định bật): gửi `so_trang_mau` ảnh trang (mặc định 4) kèm danh sách kiểu chữ, AI sửa vai trò
+3. **AI xem mẫu** (mặc định bật): gửi `so_trang_mau` ảnh trang (mặc định 10) kèm danh sách kiểu chữ, AI sửa vai trò
    kiểu nào thống kê đoán sai. Chỉ 1 lần gọi cho cả cuốn; lỗi thì bỏ qua, không thử lại. Không ghi đè mục lục.
 
 Khi tách, hồ sơ quyết định tiêu đề / đoạn văn và giúp nhận ra trang 2 cột mà riêng trang đó không đủ dấu hiệu.
@@ -388,16 +476,18 @@ Sách in từng chương riêng (mỗi chương một bộ phông) thì kiểu c
 ```toml
 [sach]
 ai_xem_mau = true   # false = chỉ thống kê + mục lục
-so_trang_mau = 4    # 1–8 trang
+so_trang_mau = 10   # 1–20 trang
 ```
 
 ### 9.3 Giới hạn sức máy (`[may] phan_tram`)
 
 AI chạy trên mạng; trên máy mỗi lần gọi là một tiến trình CLI (Claude Code / Gemini CLI là chương trình Node,
 vài trăm MB; Codex ~150 MB; API qua `curl` ~20 MB). Trước **mỗi** lần mở thêm, pdf2pdf đo RAM đang dùng + phần
-vừa mở chưa kịp hiện, và tải CPU; vượt `phan_tram` thì đợi. Số tiến trình tối đa = số luồng CPU × `phan_tram`.
+vừa mở chưa kịp hiện, và tải CPU (cộng thêm ~1 luồng cho mỗi AI vừa mở); **cả máy** chạm `phan_tram` thì đợi.
+`phan_tram` tính cả chương trình đang chạy nền: nền đã 30 %, đặt 90 → dịch chỉ dùng thêm 60 %.
+Số tiến trình tối đa = số luồng CPU × (`phan_tram` − CPU nền lúc bắt đầu).
 Luôn cho ít nhất một lần gọi chạy (không bao giờ kẹt). Dòng đầu khi chạy in con số đo được, ví dụ:
-`Máy: 24 luồng CPU, RAM 59.6 GB (đang trống 35.0 GB) → dùng tối đa 47.7 GB. Giới hạn 80% → tối đa 19 tiến trình AI cùng lúc.`
+`Máy: 24 luồng CPU (nền đang dùng 30%), RAM 59.6 GB, nền đang dùng 24.6 GB. Cả máy tối đa 90% → phần cho dịch: CPU 60%, RAM 29.0 GB; tối đa 14 tiến trình AI cùng lúc.`
 
 ### 9.4 API (miễn phí hoặc trả tiền) — `loai = "api"`
 
@@ -415,6 +505,35 @@ Dịch vụ nói chuẩn OpenAI `POST <dia_chi>/chat/completions`: Groq, OpenRou
   giới hạn của dịch vụ. Không có prompt cache → mỗi lần gọi mang ~4k token system prompt.
 - `json = true` gửi `response_format: json_object`; dịch vụ không hỗ trợ thì đổi `false` (câu trả lời vẫn được
   đọc mềm dẻo).
+
+### 9.5 AI chạy trên máy: llama.cpp
+
+Miễn phí, không cần mạng, không hạn mức (chậm hơn và kém hơn Claude; hợp làm dự phòng hoặc sách ít quan trọng).
+
+1. Tab 4 Mở nhanh → *Cài / cập nhật công cụ AI* → `4` (cài bằng `winget install ggml.llamacpp`).
+2. Tab 1 → `+ Thêm` → *llama.cpp trên máy*. Model mặc định `ggml-org/gemma-3-4b-it-GGUF` (≈ 4 GB RAM); máy mạnh
+   chọn `gemma-3-12b` (≈ 9 GB) hoặc `27b` (≈ 18 GB). Gõ đường dẫn một file `.gguf` có sẵn cũng được.
+3. Bấm F5. Máy chủ chưa chạy thì chương trình **tự mở** `llama-server` trong một cửa sổ riêng (dòng *Tự mở máy chủ*,
+   mục `khoi_dong` trong `tai-khoan.toml`; `{model}`, `{cong}` = cổng của *Địa chỉ API*), lần đầu tự tải model,
+   chờ tới khi trả lời rồi mới dịch. Dịch xong cứ để cửa sổ đó (lần sau khỏi nạp lại) hoặc đóng đi.
+
+```toml
+[[ai]]
+ten = "llama-cpp"
+loai = "api"
+dia_chi = "http://127.0.0.1:8080/v1"
+model = "ggml-org/gemma-3-4b-it-GGUF"
+khoa = ""
+song_song = 1
+lo_toi_da = 4000
+khoi_dong = ["llama-server", "-hf", "{model}", "--port", "{cong}", "--host", "127.0.0.1", "-c", "16384", "-np", "1", "--jinja"]
+```
+
+### 9.6 Chỉ dịch file nhỏ
+
+`[sach] toi_da_trang` / `toi_da_mb` (tab 3 Chọn sách; 0 = không giới hạn): file nhiều trang / nặng hơn bị bỏ qua
+khi chạy `sach` (kể cả đã đánh dấu trong `tep`). File chỉ định thẳng trên dòng lệnh / kéo vào DICH-SACH.bat thì
+luôn được dịch.
 
 ### 9.5 Chương trình bất kỳ — `loai = "lenh"`
 

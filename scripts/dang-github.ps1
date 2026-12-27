@@ -24,16 +24,16 @@ if ($LASTEXITCODE -ne 0) { Stop-WithMessage "Chưa đăng nhập GitHub. Mở Po
 
 Invoke-Git branch -M main
 
-# --- next version: last tag + 1 (patch); first time = version in Cargo.toml ---
+# --- next version: whole numbers 1, 2, 3… (tag vN, Cargo "N.0.0"): highest so far + 1 ---
 $cargo = Get-Content Cargo.toml -Raw
 $cur = [regex]::Match($cargo, '(?ms)\[workspace\.package\].*?^version = "([^"]+)"').Groups[1].Value
-$last = (& git tag --list "v*" --sort=-v:refname | Select-Object -First 1)
-if ($last) {
-    $p = $last.TrimStart("v").Split(".")
-    $next = "{0}.{1}.{2}" -f $p[0], $p[1], ([int]$p[2] + 1)
-} else {
-    $next = $cur
+$top = 0
+foreach ($t in (& git tag --list "v*")) {
+    $m = [regex]::Match($t, '^v(\d+)')
+    if ($m.Success -and $t -notmatch '^v0\.') { $top = [Math]::Max($top, [int]$m.Groups[1].Value) }
 }
+$n = $top + 1
+$next = "$n.0.0"
 
 # --- anything to publish? ---
 Invoke-Git add -A
@@ -43,6 +43,8 @@ $hasHead = $true
 if ($LASTEXITCODE -ne 0) { $hasHead = $false }
 if ($hasHead -and -not $changed) {
     Write-Host "Không có thay đổi nào mới, không cần đăng." -ForegroundColor Yellow
+    if (-not $env:CI) { Read-Host "Bấm Enter để đóng" }
+    exit 0
 } else {
     # Never publish a book, a key or a work folder, whatever .gitignore says.
     $bad = $changed | Where-Object { $_ -match '(\.pdf$|\.env$|khoa-api|credentials|^work|^sach/|settings\.local\.json)' }
@@ -56,12 +58,12 @@ if ($hasHead -and -not $changed) {
         [IO.File]::WriteAllText((Join-Path $root "Cargo.lock"), $lock, $utf8)
         Invoke-Git add Cargo.toml Cargo.lock
     }
-    $msg = "v$next"
+    $msg = "Phiên bản $n"
     if ($Note) { $msg = "$msg`n`n$Note" }
     Invoke-Git commit -q -m $msg
 }
 
-$tag = "v$next"
+$tag = "v$n"
 & git rev-parse -q --verify "refs/tags/$tag" *> $null
 if ($LASTEXITCODE -ne 0) { Invoke-Git tag $tag }
 

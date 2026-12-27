@@ -8,71 +8,78 @@ Không cần gõ lệnh. Chỉ cần **chép file PDF vào một thư mục** v�
 
 1. Tải bản dựng sẵn ở trang **Releases** trên GitHub (`pdf2pdf-translator-...-windows.zip`), giải nén.
    (Tải mã nguồn bằng git thì cài thêm **Rust**: vào https://rustup.rs, tải về, bấm cài, cứ Enter.)
-2. Cài **Node.js**: vào https://nodejs.org, tải bản LTS, bấm cài.
-3. Mở **PowerShell** (bấm phím Windows, gõ `PowerShell`, Enter), dán dòng này rồi Enter:
-   ```
-   npm i -g @anthropic-ai/claude-code
-   ```
-4. Vẫn trong cửa sổ đó, gõ `claude` rồi Enter, chọn **đăng nhập bằng tài khoản Claude** (gói Pro/Max).
-   Đăng nhập xong thì đóng cửa sổ.
+2. Bấm đúp `DICH-SACH.bat`. **Máy mới chưa có AI nào** (Claude Code / Codex / Gemini CLI): cửa sổ tự hỏi
+   cài cái nào (gõ số, Enter) — tự cài Claude Code, hoặc Node.js + Codex / Gemini. Gõ `0` = bỏ qua, lần sau
+   không hỏi nữa (muốn cài thêm sau: tab **4 Mở nhanh** → *Cài thêm AI*).
+3. Màn hình cài đặt hiện ra: nếu chưa đăng nhập, máy mở sẵn cửa sổ đăng nhập — chọn **đăng nhập bằng tài
+   khoản Claude** (gói Pro/Max) rồi đóng cửa sổ đó.
 
 > Dùng mã nguồn: lần đầu bấm `DICH-SACH.bat`, máy mất vài phút để dựng chương trình. Bản tải sẵn thì chạy ngay.
 
-## Bước 2 — Bỏ sách vào thư mục `sach`
+## Bước 2 — Sách để ở đâu cũng được (dự án)
 
-Mở thư mục `pdf2pdf-translator`, vào thư mục **`sach`**, chép các file PDF muốn dịch vào đó.
-
-(Sách nằm ở thư mục khác cũng được: **kéo thư mục đó, hoặc một file PDF, thả lên `DICH-SACH.bat`**.)
+Sách được gom theo **dự án** (ví dụ *Phẫu thuật mạch máu*, *Phẫu thuật lồng ngực*). Một dự án gồm nhiều thư mục /
+file PDF **ở bất cứ đâu trên máy** — chương trình chỉ ghi đường dẫn, **không chép file**. Lần đầu, thư mục `sach`
+cạnh chương trình tự thành một dự án; muốn thêm: ở tab **0 Dự án**, **kéo thả thư mục (lấy cả thư mục con) hoặc file
+PDF vào cửa sổ**, hoặc kéo thả lên `DICH-SACH.bat`.
 
 ## Bước 3 — Bấm đúp `DICH-SACH.bat`
 
-Một cửa sổ đen hiện ra, liệt kê các file PDF trong thư mục.
+Màn hình **cài đặt** hiện ra: bấm chuột hoặc dùng phím mũi tên, **sửa xong là tự lưu** (không cần Notepad).
+Có 5 tab (bấm vào tên tab, hoặc phím `Tab` / `0` `1` `2` `3` `4`). Tab 1–4 là của **dự án đang mở**:
 
-**Lần đầu với thư mục này**, máy hỏi lấy cài đặt ở đâu:
-
-| Máy hỏi | Bạn gõ |
+| Tab | Có gì |
 |---|---|
-| Chưa có file cài đặt | **Enter** = mặc định (Claude, dùng tối đa 80% sức máy) · `2` = chép của dự án trước · `3` = chép từ chỗ khác |
-| Mở file cài đặt để sửa? | **Enter** = không · `c` = mở bằng Notepad |
+| **0 Dự án** | mọi dự án, mỗi dự án: % đã dịch, số sách xong / dở, lần chạy cuối. **Enter / bấm tên** = mở dự án (`▶`). **`n`** = dự án mới (gõ tên, Enter). Bấm ô `[ ]` = **đánh dấu để F5 dịch nối tiếp nhiều dự án** (ví dụ để máy chạy cả đêm). Bên phải: tên dự án, các thư mục / file nguồn (`Del` = bỏ khỏi dự án, file giữ nguyên), **`a` / + Thêm** thư mục hoặc PDF (dán đường dẫn hoặc kéo thả). Sách đã dịch ở dự án khác — kể cả đã đổi tên, dời chỗ — được nhận ra, **không dịch lại** |
+| **1 Tài khoản AI** | mọi tài khoản Claude / Codex / Gemini / API, **dùng chung cho mọi thư mục sách** trên máy. Bấm ô `[ ]` để bật/tắt, chọn model trong danh sách, `+ Thêm` tài khoản mới (máy tự mở cửa sổ đăng nhập), `Xóa`, `Bật hết` / `Tắt hết` |
+| **2 Phiên, Phần cứng & Dịch** | dự án này dùng tài khoản nào (không đánh dấu = các tài khoản đang bật chung), trang nào, ngôn ngữ, song ngữ…; cả máy được dùng tối đa bao nhiêu % (tính cả chương trình chạy nền; mặc định 90), cỡ lô (mặc định 8000 ký tự ≈ 2–3 trang), **Chờ hạn mức hồi**… |
+| **3 Chọn sách** | danh sách file PDF như một Explorer nhỏ: cột tên / số trang / MB / ngày sửa / trạng thái (**✓ đã dịch** xanh lá, **dở 57%** vàng, `≈` = ước tính, xanh dương = chưa dịch). **Tìm theo tên** (phím `/`), **sắp xếp** (bấm tiêu đề cột), đánh dấu file cần dịch (không đánh dấu = mọi file), **Tối đa số trang / MB** (0 = không giới hạn; file lớn hơn hiện màu xám và bị bỏ qua — chỉ dịch các file nhỏ). **Kéo thả** file hoặc thư mục PDF vào cửa sổ để thêm vào dự án (không chép); **Del** = bỏ khỏi dự án (file và phần đã dịch vẫn giữ); `= file trùng` = cùng một file với sách khác của dự án, chỉ dịch một lần |
+| **4 Mở nhanh** | 1 click mở: sách đã dịch của dự án, thư mục dự án, **kho sách**, thư mục chương trình, từ điển, file cài đặt, khóa API, hướng dẫn. **Hạn mức** và *Cài thêm AI* mở **cửa sổ riêng** (màn hình cài đặt vẫn giữ). Bên dưới là từng sách: bấm tên sách đã dịch = mở bằng trình đọc PDF; nút `[Gốc]` `[Nhật ký]` |
 
-Cài đặt được lưu thành file **`cau-hinh.toml`** ngay trong thư mục sách. Mỗi thư mục sách (mỗi dự án) có
-file riêng; lần sau máy dùng luôn, không hỏi lại.
+## Bước 4 — Bấm F5 để dịch
 
-## Bước 4 — Bấm Enter để dịch
-
-Máy in tóm tắt cài đặt rồi hỏi:
-
-| Gõ | Để làm gì |
+| Phím / nút | Để làm gì |
 |---|---|
-| **Enter** | dịch ngay |
-| `s` | mở file cài đặt bằng Notepad để sửa (sửa xong lưu, đóng Notepad) |
-| `t` | **kiểm tra**: máy đọc file cài đặt, báo lỗi chính tả, đo sức máy và **gọi thử từng AI một câu** — AI nào PASS là dùng được |
-| `q` | thoát |
+| **F5** / nút **▶ DỊCH NGAY** | dịch dự án đang mở (cùng các dự án đã đánh dấu ở tab 0, lần lượt — nút đổi thành **DỊCH n DỰ ÁN**) |
+| **F6** / nút **Kiểm tra** | đọc cài đặt, đo sức máy, **gọi thử từng AI một câu**: AI nào PASS là dùng được |
+| **h** / nút **Hạn mức** | mỗi tài khoản Claude / Codex đã dùng bao nhiêu % hạn mức 5 giờ và tuần, **mấy giờ hồi** |
+| **Esc** | thoát |
+
+Tài khoản lưu ở **`tai-khoan.toml`** cạnh `pdf2pdf.exe`: thêm một lần, mọi dự án đều dùng được. Cài đặt
+riêng của dự án lưu ở **`cau-hinh.toml`** trong thư mục dự án (`kho\du-an\<mã>`; tab 4 → *File cài đặt dự án này*). (File cài đặt cũ có các khối `[[ai]]`: lần đầu mở,
+máy tự chuyển chúng sang `tai-khoan.toml`.)
 
 Xong. Máy tự dịch từ đầu tới cuối, hết file này sang file khác. Cứ để đó, không cần làm gì.
 
 ### Muốn dịch nhanh hơn: bật thêm AI
 
-Có cả Claude lẫn Codex (hoặc Gemini, hoặc một API miễn phí)? Gõ `s`, tìm khối của AI đó, đổi `bat = false`
-thành `bat = true`, lưu, gõ `t` để kiểm tra. Mọi AI đang bật **dịch cùng lúc và tự chia việc**: AI nào rảnh
-thì lấy phần kế tiếp. Một AI hết hạn mức thì AI khác làm tiếp. Giải thích từng dòng có sẵn trong file cài đặt;
+Có cả Claude lẫn Codex (hoặc Gemini, hoặc một API miễn phí), hoặc nhiều tài khoản cùng loại? Ở tab
+**Tài khoản AI**, bấm `+ Thêm` (hoặc bấm ô `[ ]` của tài khoản có sẵn để bật), rồi **F6** để kiểm tra. Mọi AI đang bật **dịch cùng lúc và tự chia việc**: AI nào rảnh
+thì lấy phần kế tiếp. Một AI hết hạn mức thì AI khác làm tiếp. Dòng nào đang chọn thì có giải thích ngay dưới màn hình;
 chi tiết: [docs/HUONG-DAN.md](docs/HUONG-DAN.md) mục 9.
 
 ## Bước 5 — Lấy sách đã dịch
 
 Dịch xong, cửa sổ in **bảng thống kê** (thời gian, số trang, số đoạn, token…) và một **menu** để làm tiếp:
-bấm **Enter** là mở thư mục **`sach\da-dich`**. Sách tiếng Việt có tên dạng `ten-sach.vi.pdf`.
+bấm **Enter** là mở thư mục **sách đã dịch** của dự án (`kho\du-an\<mã>\da-dich`, chia theo thư mục con như
+nguồn). Sách tiếng Việt có tên dạng `ten-sach.vi.pdf`. Gõ **`s`** để về màn hình cài đặt (dự án khác, thêm sách…).
 Các phím khác của menu: xem [Câu hỏi thường gặp](#câu-hỏi-thường-gặp--bấm-vào-câu-hỏi-để-mở) ngay bên dưới.
 
 ---
 
 ## Bị dừng giữa chừng? Không mất gì cả
 
-Mọi trang đã dịch **được lưu ngay**. Tắt máy, cúp điện, hay **mọi AI** đều báo **"hết hạn mức"** (Claude
-giới hạn số lượng mỗi vài giờ) đều không sao:
+Mọi trang đã dịch **được lưu ngay**.
+
+**Treo máy qua đêm:** cứ để chạy. AI nào hết hạn mức (phiên 5 giờ hoặc hạn mức tuần) thì máy **hỏi giờ hồi**
+(Claude: đọc thẳng hạn mức của tài khoản, như lệnh `/usage`; Codex: đọc từ nhật ký Codex; AI khác: theo câu báo
+lỗi, không rõ thì cứ 30 phút thử lại), **chờ tới đúng giờ đó rồi tự dịch tiếp**. Trong lúc dịch máy không tự ngủ.
+Tắt được ở tab 2 (*Chờ hạn mức hồi*): khi tắt, AI hết hạn mức thì ngừng luôn.
+
+Tắt máy, cúp điện, hay đóng cửa sổ khi đang chờ hạn mức đều không sao:
 
 1. Đợi một lúc (nếu hết hạn mức thì đợi vài giờ).
-2. Nếu cửa sổ còn mở: gõ `r`. Nếu đã đóng: bấm đúp lại `DICH-SACH.bat`, bấm **Enter**.
+2. Nếu cửa sổ còn mở: gõ `r`. Nếu đã đóng: bấm đúp lại `DICH-SACH.bat`, bấm **F5** (dự án mở lần trước tự mở lại).
 
 Máy chỉ dịch tiếp phần còn thiếu, không dịch lại phần đã xong, không tốn thêm.
 
@@ -92,19 +99,16 @@ Dịch xong, cửa sổ **không tự đóng**. Dòng đầu cho biết kết qu
 
 | Gõ | Để làm gì |
 |---|---|
-| **Enter** | mở thư mục sách đã dịch (`da-dich`) |
+| **Enter** | mở thư mục sách đã dịch của (các) dự án vừa chạy |
 | `r` | **chạy lại**: dịch tiếp phần còn thiếu *(chỉ hiện khi có lỗi)* |
 | `d` | dựng **bản dở dang** để xem trước *(chỉ hiện khi có lỗi)* |
 | `n` | mở nhật ký của sách chưa xong *(chỉ hiện khi có lỗi)* |
-| `f` | dịch **file khác** trong thư mục này, chọn theo số: `2` hoặc `1,3,5` |
-| `a` | dịch lại / dịch tiếp **tất cả** file trong thư mục |
-| `k` | dịch **thư mục hoặc file khác**: dán đường dẫn, hoặc kéo thả vào cửa sổ |
+| `s` | **về màn hình cài đặt**: chọn sách / dự án khác, thêm sách, rồi F5 |
 | `x` | xem lại thống kê lần chạy vừa rồi |
-| `s` | sửa cài đặt |
+| `h` | xem hạn mức Claude / Codex |
 | `q` | thoát |
 
-Menu hiện lại sau mỗi lần chạy, nên dịch xong file này thì chọn luôn file khác, không phải mở lại
-`DICH-SACH.bat`. Khi gõ `f`, danh sách ghi rõ file nào **[đã có bản dịch]**, file nào **[chưa dịch]**.
+Menu hiện lại sau mỗi lần chạy; `s` đưa về màn hình cài đặt nên không phải mở lại `DICH-SACH.bat`.
 </details>
 
 <details>
@@ -120,7 +124,8 @@ Dịch xong, cửa sổ in **THỐNG KÊ LẦN CHẠY**:
   tiền quy đổi (USD), tốc độ (đoạn/phút), file PDF và dung lượng.
 - **Tổng**: token vào (mới · đọc cache · ghi cache), token ra, USD quy đổi, token/phút, và số liệu từng AI.
 
-Đã đóng cửa sổ? Mở file **`da-dich\thong-ke.json`** (bằng Notepad), hoặc chạy lại rồi gõ `x` ở menu.
+Đã đóng cửa sổ? Mở file **`lan-chay-cuoi.json`** cạnh `DICH-SACH.bat` (hoặc `da-dich\thong-ke.json` của dự án;
+tab 4 → *Thống kê lần chạy vừa rồi*), hoặc chạy lại rồi gõ `x` ở menu.
 
 > Tiền USD chỉ là **quy đổi** để so sánh. Dùng gói thuê bao Claude/ChatGPT (đăng nhập tài khoản) thì không bị trừ tiền.
 </details>

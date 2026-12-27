@@ -6,13 +6,20 @@
 //! `dich` (batches of items → `claude -p` → translations saved by id) →
 //! `dung` (rebuild the PDF from the saved translations; no AI).
 
+#[macro_use]
+mod live;
 mod check;
 mod claude;
 mod config;
+mod hanmuc;
+mod duan;
+mod kho;
 mod hoso;
+mod local;
 mod pool;
 mod scan;
 mod sys;
+mod ui;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -38,7 +45,7 @@ const EXTRA_ROUNDS: usize = 2;
 const PROMPT_VERSION: u32 = 2;
 
 #[derive(Parser)]
-#[command(name = "pdf2pdf", version, about = "Dịch PDF bằng AI CLI trên máy (Claude Code, Codex, Gemini CLI): AI chỉ dịch chữ, Rust làm mọi việc còn lại")]
+#[command(name = "pdf2pdf", version = env!("CARGO_PKG_VERSION_MAJOR"), about = "Dịch PDF bằng AI CLI trên máy (Claude Code, Codex, Gemini CLI): AI chỉ dịch chữ, Rust làm mọi việc còn lại")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -63,6 +70,63 @@ struct Common {
 }
 
 #[derive(Subcommand)]
+enum DuAnCmd {
+    /// Tạo dự án mới (id tự tạo).
+    Tao {
+        ten: String,
+        /// Thư mục / file PDF nguồn (lặp lại được). File vẫn ở chỗ cũ.
+        #[arg(long)]
+        nguon: Vec<PathBuf>,
+    },
+    /// Thêm thư mục (cả thư mục con) hoặc file PDF vào dự án.
+    Them { du_an: String, nguon: Vec<PathBuf> },
+    /// Xem sách của một dự án và tiến độ từng cuốn.
+    Xem { du_an: String },
+    /// Dịch một hoặc nhiều dự án (một hàng đợi AI chung). Không tên = các dự án đã đánh dấu (tab Dự án), hoặc dự án mở gần nhất.
+    Chay {
+        du_an: Vec<String>,
+        /// Mọi dự án.
+        #[arg(long)]
+        tat_ca: bool,
+        /// Chỉ các sách này (khóa "nhóm/tên.pdf", tên file, hoặc đường dẫn). Lặp lại được.
+        #[arg(long)]
+        tep: Vec<String>,
+        #[arg(long)]
+        thu: bool,
+        /// Không gọi AI: chỉ dựng PDF từ bản dịch đã lưu (sách chưa xong → .DO-DANG.pdf).
+        #[arg(long)]
+        chi_dung: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KhoCmd {
+    /// Chuyển các sách dịch dở ở thư mục làm việc kiểu cũ (work/<tên>-<mã>) vào kho.
+    Chuyen {
+        #[arg(default_value = "work")]
+        thu_muc: PathBuf,
+    },
+    /// Dời một kho sang thư mục khác (trống hoặc chưa có). Cùng ổ đĩa: tức thì.
+    DoiCho {
+        /// Thư mục mới.
+        den: PathBuf,
+        /// Tên kho (mặc định: kho đang dùng cho sách mới).
+        #[arg(long)]
+        ten: Option<String>,
+    },
+    /// Thêm một kho (thư mục mới, hoặc kho mang từ máy khác / ổ khác).
+    Them {
+        ten: String,
+        duong_dan: PathBuf,
+        /// Dùng kho này cho sách mới.
+        #[arg(long)]
+        mac_dinh: bool,
+    },
+    /// Chọn kho cho sách mới.
+    MacDinh { ten: String },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Lấy lại bản dịch AI đã gửi (trong tra-loi/) mà trước đây bị bỏ. Không gọi AI.
     LayLai {
@@ -73,7 +137,7 @@ enum Cmd {
     Tach {
         #[command(flatten)]
         c: Common,
-        #[arg(long, default_value_t = 9000)]
+        #[arg(long, default_value_t = 8000)]
         lo: usize,
     },
     /// Dịch những id chưa có bản dịch, rồi dựng PDF. Chạy lại = dịch tiếp.
@@ -87,7 +151,7 @@ enum Cmd {
         #[arg(long)]
         model: Option<String>,
         /// Số ký tự chữ gốc mỗi lần gọi (lớn = ít lần gọi, ít token khung).
-        #[arg(long, default_value_t = 9000)]
+        #[arg(long, default_value_t = 8000)]
         lo: usize,
         /// Số lần gọi chạy song song.
         #[arg(long, default_value_t = 2)]
@@ -155,6 +219,11 @@ enum Cmd {
         #[arg(long)]
         ghi_de: bool,
     },
+    /// Màn hình cài đặt (chuột / phím): dự án, tài khoản AI dùng chung, cài đặt, máy. Thoát: 0 = dịch ngay, 3 = thoát.
+    /// Không ghi gì = mở dự án lần trước; một thư mục / file PDF = dự án chứa nó (chưa có thì tạo / thêm vào).
+    GiaoDien {
+        thu_muc_sach: Option<PathBuf>,
+    },
     /// Kiểm tra file cài đặt, sức máy, và gọi thử từng AI đang bật một câu ngắn.
     KiemTra {
         #[arg(default_value = "sach")]
@@ -164,6 +233,18 @@ enum Cmd {
         /// Chỉ kiểm file + chương trình + khóa, không gọi AI.
         #[arg(long)]
         khong_goi: bool,
+    },
+    /// Hạn mức các tài khoản Claude / Codex: đã dùng bao nhiêu %, mấy giờ hồi lại. Không gọi AI.
+    HanMuc,
+    /// Dự án (bộ sách): tạo, thêm thư mục / file nguồn, xem tiến độ, chạy. Không gõ gì thêm = xem các dự án.
+    DuAn {
+        #[command(subcommand)]
+        lenh: Option<DuAnCmd>,
+    },
+    /// Kho sách: nơi giữ tiến trình + bản dịch của mọi sách (theo mã băm file PDF). Không gõ gì thêm = xem các kho.
+    Kho {
+        #[command(subcommand)]
+        lenh: Option<KhoCmd>,
     },
     /// Dựng lại PDF từ bản dịch đã lưu. Không gọi AI.
     Dung {
@@ -269,8 +350,7 @@ impl Book {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "sach".into());
-        let dir = c.thu_muc.join(format!("{}-{}", slug(&stem), &doc[..6]));
-        claude::ensure_dir(&dir)?;
+        let dir = kho::store_for(&c.thu_muc).open(&doc, &c.pdf, bytes.len() as u64)?;
         Ok(Self { dir, bytes: Arc::new(bytes), doc, stem })
     }
     fn p(&self, name: &str) -> PathBuf {
@@ -379,9 +459,9 @@ fn book_profile(book: &Book, total: usize, ai: ProfileAi) -> Result<odt_base::pr
         }
         hoso::ai_check(&mut prof, book.bytes.clone(), &book.dir, pool, n, log);
         hoso::save(&prof, &book.dir)?;
-        eprintln!("{}", prof.describe());
+        say!("{}", prof.describe());
     } else if built {
-        eprintln!("{}", prof.describe());
+        say!("{}", prof.describe());
     }
     Ok(prof)
 }
@@ -422,7 +502,7 @@ fn extract(book: &Book, c: &Common, pct: u32, ai: ProfileAi) -> Result<Source> {
     write_atomic(&path, &serde_json::to_vec(&src)?)?;
     let moved = adopt_moved(book, &src)?;
     if moved > 0 {
-        eprintln!("Dùng lại {moved} bản dịch cũ có chữ gốc y hệt (cùng trang, chỉ đổi số thứ tự khối).");
+        say!("Dùng lại {moved} bản dịch cũ có chữ gốc y hệt (cùng trang, chỉ đổi số thứ tự khối).");
     }
     Ok(src)
 }
@@ -481,12 +561,15 @@ fn extract_pages(
     // Each thread holds its own text-layer reader (a copy of the file plus
     // caches); stay inside the machine share like the AI processes do.
     let file_mb = (book.bytes.len() as u64 >> 20).max(1);
-    let by_ram = sys::memory().map(|m| (m.avail_mb * pct as u64 / 100) / (file_mb * 4 + 64)).unwrap_or(2) as usize;
-    let by_cpu = (sys::cores() * pct as usize / 100).max(1);
+    // The limit is on the whole machine: subtract what the background uses.
+    let (cpu_free, ram_free) = sys::headroom(pct, sys::cpu_busy(300).unwrap_or(0.0));
+    let by_ram = ram_free.map(|r| r / (file_mb * 4 + 64)).unwrap_or(2) as usize;
+    let by_cpu = ((sys::cores() as f32 * cpu_free / 100.0) as usize).max(1);
     let threads = by_cpu.min(by_ram).min(want.len().div_ceil(16)).clamp(1, 16);
-    eprintln!("Đọc cấu trúc PDF ({file_mb} MB, một lần)…");
+    say!("Đọc cấu trúc PDF ({file_mb} MB, một lần)…");
     let analyzer = strip::Analyzer::new(&book.bytes);
-    eprintln!("Tách chữ {} trang bằng {threads} luồng…", want.len());
+    say!("Tách chữ {} trang bằng {threads} luồng…", want.len());
+    live::phase("Đã tách (trang)", total);
     let next = AtomicUsize::new(0);
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<pdftext::PageLayout>, Option<Vec<strip::Run>>)>();
     std::thread::scope(|sc| -> Result<()> {
@@ -532,9 +615,9 @@ fn extract_pages(
                 since_save = 0;
                 write_atomic(path, &serde_json::to_vec(&*src)?)?;
             }
-            eprint!("\rĐã tách {}/{} trang", src.pages.len() + src.no_text.len(), total);
+            live::tick(src.pages.len() + src.no_text.len());
         }
-        eprintln!();
+        live::phase_end(src.pages.len() + src.no_text.len());
         Ok(())
     })
 }
@@ -852,43 +935,26 @@ fn batch_size(chars: usize, lo: usize, width: usize, auto: bool) -> usize {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-/// "1:02:03" / "4:05".
-fn hms(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
-}
-
-/// Runs `f` while one progress line is redrawn every second:
-/// `<what> done/total (pct) · claude 6 · codex 4 · 3:10 · còn ~12:00`.
-fn with_progress<R>(what: &str, total: usize, done: &std::sync::atomic::AtomicUsize, pool: &Pool, f: impl FnOnce() -> R) -> R {
+/// Runs `f` while its progress is shown (run screen, or one line redrawn
+/// in place): `<what> done/total (pct) · đang chạy: claude 6 · codex 4 · 3:10 · còn ~12:00`.
+fn with_progress<R>(what: &str, total: usize, done: &std::sync::atomic::AtomicUsize, _pool: &Pool, f: impl FnOnce() -> R) -> R {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     // AI calls run for hours: keep Windows from sleeping meanwhile.
     let _awake = sys::KeepAwake::new();
     let stop = AtomicBool::new(false);
-    let t0 = std::time::Instant::now();
-    let line = || {
-        let d = done.load(Relaxed).min(total);
-        let secs = t0.elapsed().as_secs();
-        let eta = if d > 0 && d < total { format!(" · còn ~{}", hms(secs * (total - d) as u64 / d as u64)) } else { String::new() };
-        format!("\r{what} {d}/{total} ({}%) · đang chạy: {} · {}{eta}   ", d * 100 / total.max(1), pool.status(), hms(secs))
-    };
+    live::phase(what, total);
     let r = std::thread::scope(|sc| {
         sc.spawn(|| {
-            let mut k = 0u32;
             while !stop.load(Relaxed) {
-                if k % 10 == 0 {
-                    eprint!("{}", line());
-                }
-                k += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                live::tick(done.load(Relaxed).min(total));
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
         let r = f();
         stop.store(true, Relaxed);
         r
     });
-    eprintln!("{}", line());
+    live::phase_end(done.load(Relaxed).min(total));
     r
 }
 
@@ -962,14 +1028,14 @@ fn translate(
     let back = recover_answers(book, src, c.chu_trong_hinh, &mut done, &c.ngon_ngu);
     if back > 0 {
         write_atomic(&book.p("ban-dich.json"), &serde_json::to_vec(&done)?)?;
-        eprintln!("Lấy lại {back} bản dịch AI đã gửi trước đây (không tốn token).");
+        say!("Lấy lại {back} bản dịch AI đã gửi trước đây (không tốn token).");
         log.ev("lay_lai", json!({"doan": back}));
     }
     let suspect = suspect_pages(src, &done);
     if !suspect.is_empty() {
         let mut v: Vec<&usize> = suspect.iter().collect();
         v.sort();
-        eprintln!("Dịch lại {} trang có bản dịch lệch chỗ (câu trả lời nằm nhầm khóa).", v.len());
+        say!("Dịch lại {} trang có bản dịch lệch chỗ (câu trả lời nằm nhầm khóa).", v.len());
         log.ev("dich_lai_trang", json!({"trang": v}));
     }
     let todo: Vec<Item> = items_of(src, pages, c.chu_trong_hinh)
@@ -980,7 +1046,7 @@ fn translate(
         })
         .collect();
     if todo.is_empty() {
-        eprintln!("Mọi đoạn đã có bản dịch.");
+        say!("Mọi đoạn đã có bản dịch.");
         return Ok(true);
     }
     let chars: usize = todo.iter().map(|i| i.text.chars().count()).sum();
@@ -988,7 +1054,7 @@ fn translate(
     let lo = batch_size(chars, cfg.dich.lo, width, cfg.dich.lo_tu_dong);
     let bs = batches(&todo, lo);
     let total = todo.len();
-    eprintln!("Cần dịch {total} đoạn, {chars} ký tự, {} lô ~{lo} ký tự (tối đa {width} lần gọi cùng lúc).", bs.len());
+    say!("Cần dịch {total} đoạn, {chars} ký tự, {} lô ~{lo} ký tự (tối đa {width} lần gọi cùng lúc).", bs.len());
     let names: Vec<String> = pool.map(|p| p.lanes.iter().map(|l| l.agent.label()).collect()).unwrap_or_default();
     log.ev("bat_dau", json!({"ai": names, "doan": total, "ky_tu": chars, "lo": bs.len(), "co_lo": lo,
         "song_song": width, "prompt_v": PROMPT_VERSION, "thu": pool.is_none()}));
@@ -1129,7 +1195,7 @@ below into the target language only, numbers exactly as in the source, about as 
         if left.is_empty() || !ran {
             break;
         }
-        eprintln!("\nCòn {} đoạn chưa có bản dịch — dịch lại (vòng {round}/{EXTRA_ROUNDS}).", left.len());
+        say!("\nCòn {} đoạn chưa có bản dịch — dịch lại (vòng {round}/{EXTRA_ROUNDS}).", left.len());
         log.ev("dich_bu", json!({"vong": round, "doan": left.len()}));
         let small = (lo / 2).max(2000);
         let jobs: Vec<Job> = batches(&left, small).into_iter().enumerate().map(|(i, b)| (100_000 * round + i, b, 0)).collect();
@@ -1147,17 +1213,19 @@ below into the target language only, numbers exactly as in the source, about as 
         pages.sort_unstable();
         pages.dedup();
         log.ev("chua_dich", json!({"doan": left.len(), "trang": pages}));
-        eprintln!("\nCòn {} đoạn ở {} trang chưa dịch được.", left.len(), pages.len());
+        say!("\nCòn {} đoạn ở {} trang chưa dịch được.", left.len(), pages.len());
     }
     let t = *totals.lock().unwrap();
     log.ev("thong_ke", json!({"in": t[0], "cache_doc": t[1], "cache_ghi": t[2], "out": t[3],
         "usd_quy_doi": t[4] as f64 / 1e6, "dung_giua_chung": !complete, "ai": pool.report()}));
-    eprintln!(
+    say!(
         "Token: vào {} + đọc cache {} + ghi cache {}, ra {} (quy đổi ≈ {:.3} USD; dùng gói thuê bao thì không trừ tiền).",
         t[0], t[1], t[2], t[3], t[4] as f64 / 1e6
     );
-    if !complete {
-        eprintln!("Chưa dịch xong (AI hết hạn mức / lỗi). Phần đã dịch được giữ; chạy lại để dịch tiếp phần còn thiếu.");
+    if !complete && live::halt() {
+        say!("Đã dừng theo lệnh: mọi lượt đã về đều được lưu; chạy lại để dịch tiếp phần còn thiếu.");
+    } else if !complete {
+        say!("Chưa dịch xong (AI hết hạn mức / lỗi). Phần đã dịch được giữ; chạy lại để dịch tiếp phần còn thiếu.");
     }
     Ok(complete)
 }
@@ -1232,7 +1300,7 @@ fn shorten(
     // (key, budget, current translation, source)
     // Typesetting every page to find what does not fit takes minutes on a big
     // book: all cores, one share of the pages each.
-    eprint!("Dàn trang thử để tìm đoạn dài hơn khung…");
+    say!("Dàn trang thử để tìm đoạn dài hơn khung…");
     let sel: Vec<_> = src.pages.iter().filter(|p| pages.contains(&p.page)).collect();
     let threads = sys::cores().clamp(1, 16);
     let todo: Vec<(String, usize, String, String)> = std::thread::scope(|sc| {
@@ -1254,7 +1322,7 @@ fn shorten(
             .collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    eprintln!();
+    say!();
     if todo.is_empty() {
         return Ok(true);
     }
@@ -1264,7 +1332,7 @@ fn shorten(
     // smaller batches than for translating, and enough of them for every slot.
     let all_chars: usize = todo.iter().map(|t| t.2.chars().count() + t.3.chars().count()).sum();
     let lo = (lo / 3).clamp(2000, 8000).min(all_chars.div_ceil(width * 2).max(2000));
-    eprintln!(
+    say!(
         "Viết gọn {total} đoạn dài hơn khung (AI viết lại ngắn hơn, giữ nguyên số liệu) — {} lô ~{lo} ký tự, tối đa {width} lần gọi cùng lúc.",
         all_chars.div_ceil(lo)
     );
@@ -1338,7 +1406,7 @@ JSON object KEY → new text.\nITEMS:\n"
         }
     };
     let ok = with_progress("Viết gọn (đoạn)", total, &seen, pool, || pool.run(groups.into_iter().enumerate().collect(), false, &work));
-    eprintln!("Đã viết gọn {} / {total} đoạn (đoạn còn lại giữ bản dịch cũ, chữ nhỏ lại cho vừa khung).",
+    say!("Đã viết gọn {} / {total} đoạn (đoạn còn lại giữ bản dịch cũ, chữ nhỏ lại cho vừa khung).",
         shorter.load(std::sync::atomic::Ordering::Relaxed));
     Ok(ok)
 }
@@ -1681,7 +1749,7 @@ fn read_scans(book: &Book, scans: &[usize], pool: &Pool, lang: &str, log: &Log) 
     if todo.is_empty() {
         return Ok(true);
     }
-    eprintln!("Đọc {} trang scan (ảnh → chữ, vị trí, bản dịch)…", todo.len());
+    say!("Đọc {} trang scan (ảnh → chữ, vị trí, bản dịch)…", todo.len());
     let pngs = scan::render_pngs(book.bytes.clone(), &todo, &book.p("anh-scan"))?;
     let raw_dir = book.p("tra-loi");
     claude::ensure_dir(&raw_dir)?;
@@ -1749,7 +1817,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
         v.sort_unstable();
         v
     };
-    eprintln!("Dựng {} trang đã dịch…", idx.len());
+    say!("Dựng {} trang đã dịch…", idx.len());
     // Colours of each box from the rendered page (text and background).
     // 150 dpi: at 72 dpi the strokes of 8-10 pt type are thinner than a pixel
     // and black text was sampled grey (pale translation).
@@ -1784,7 +1852,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
                     .collect();
                 let rules = find_rules(&rp.image, rp.width_pt, rp.height_pt, &boxes, &r.obstacles);
                 if std::env::var("ODT_DEBUG_PAGE").ok().and_then(|v| v.parse::<usize>().ok()) == Some(rp.index + 1) {
-                    eprintln!("rules {:?}", rules);
+                    say!("rules {:?}", rules);
                 }
                 r.obstacles.extend(rules);
             }
@@ -1842,7 +1910,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
             if debug_page == Some(p + 1) {
                 let b = &results[&p].blocks[bp.index];
                 let h = results[&p].height_pt;
-                eprintln!("#{:<3} {:<10} box y {:6.1}-{:6.1} | plan y {:6.1} h {:6.1} size {:5.2}/{:5.2} lines {}/{} ovf {} | {}",
+                say!("#{:<3} {:<10} box y {:6.1}-{:6.1} | plan y {:6.1} h {:6.1} size {:5.2}/{:5.2} lines {}/{} ovf {} | {}",
                     bp.index, b.kind, b.bbox[0] / 1000.0 * h, b.bbox[2] / 1000.0 * h, bp.y, bp.h, bp.fitted.size, bp.orig_size,
                     bp.fitted.lines.len(), b.lines, bp.fitted.overflow, b.text.chars().take(30).collect::<String>());
             }
@@ -1911,7 +1979,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
     write_atomic(&out, &pdf)?;
     log.ev("dung_pdf", json!({"trang_dich": idx.len(), "tong_trang": src.total_pages, "tran_chu": overflow.len(),
         "muc_luc": opts.outline.len(), "sua_tu_dien": glossary_fixes, "xoa_them": swept, "phu_nen": covered, "thong_nhat": harmonized, "file": out.display().to_string()}));
-    eprintln!("Xong: {} ({} khối có thể tràn chữ, xem nhat-ky.jsonl dòng \"tran_chu\").", out.display(), overflow.len());
+    say!("Xong: {} ({} khối có thể tràn chữ, xem nhat-ky.jsonl dòng \"tran_chu\").", out.display(), overflow.len());
     Ok(out)
 }
 
@@ -1920,10 +1988,10 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
 fn build_pool(cfg: &config::Config, work: &Path) -> Result<Pool> {
     claude::ensure_dir(work)?;
     let (pool, warn) = Pool::build(cfg, work)?;
-    eprintln!("{}", pool.gate.describe());
-    eprint!("{}", pool.describe());
+    say!("{}", pool.gate.describe());
+    say!("{}", pool.describe().trim_end());
     for w in &warn {
-        eprintln!("  {w}");
+        say!("  {w}");
     }
     Ok(pool)
 }
@@ -1946,14 +2014,17 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
     };
     let before = count_done();
     let mut complete = translate(&book, &src, &set, c, cfg, pool, &gl, &log)?;
-    if let (true, true, Some(p)) = (complete, cfg.sach.viet_gon, pool) {
+    // Book switches changed in the settings screen during the run count now.
+    let now = live::latest_cfg().map(|n| n.sach).unwrap_or_else(|| cfg.sach.clone());
+    if let (true, true, Some(p)) = (complete, now.viet_gon, pool) {
         complete = shorten(&book, &src, &set, c, p, cfg.dich.lo, &log)?;
     }
     let scans: Vec<usize> = src.no_text.iter().copied().filter(|p| set.contains(p)).collect();
-    if complete && !scans.is_empty() && cfg.sach.doc_trang_scan {
+    let scan_on = live::latest_cfg().map(|n| n.sach.doc_trang_scan).unwrap_or(cfg.sach.doc_trang_scan);
+    if complete && !scans.is_empty() && scan_on {
         match pool {
             Some(p) => complete = read_scans(&book, &scans, p, &c.ngon_ngu, &log)?,
-            None => eprintln!("Chế độ thử: bỏ qua {} trang scan (đọc ảnh cần AI thật).", scans.len()),
+            None => say!("Chế độ thử: bỏ qua {} trang scan (đọc ảnh cần AI thật).", scans.len()),
         }
     }
     // A half-translated book is not printed: untranslated passages would show
@@ -1962,7 +2033,7 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
     let out = if no_build {
         None
     } else if !complete && pool.is_some() {
-        eprintln!("Không dựng PDF vì sách chưa dịch xong. Chạy lại để dịch tiếp; muốn xem bản dở dang: pdf2pdf dung …");
+        say!("Không dựng PDF vì sách chưa dịch xong. Chạy lại để dịch tiếp; muốn xem bản dở dang: pdf2pdf dung …");
         None
     } else {
         Some(rebuild(&book, &src, &pages, c, &gl, cfg.sach.song_ngu, cfg.sach.chi_xuat_trang_chon, &log)?)
@@ -1998,8 +2069,10 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
         pdf: out.as_ref().map(|o| o.display().to_string()),
         loi: None,
         nhat_ky: Some(book.p("nhat-ky.jsonl").display().to_string()),
+        ..Default::default()
     };
     log.ev("thong_ke_sach", serde_json::to_value(&st).unwrap_or_default());
+    write_progress(&book, c, &st, out.as_deref());
     Ok((complete, out, st))
 }
 
@@ -2035,7 +2108,137 @@ fn build_book(c: &Common, cfg: &config::Config) -> Result<(PathBuf, BookStats)> 
         nhat_ky: Some(book.p("nhat-ky.jsonl").display().to_string()),
         ..Default::default()
     };
+    write_progress(&book, c, &st, Some(&out));
     Ok((out, st))
+}
+
+// ---------- progress, for the settings screen ----------
+
+/// How far a book is, kept small next to its work (`tien-do.json`) so the
+/// settings screen can show it without reading the big files.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct Progress {
+    /// The source PDF (name; size to tell two books of one name apart).
+    pub ten: String,
+    pub kich_thuoc: u64,
+    pub doan: usize,
+    pub da_dich: usize,
+    pub xong: bool,
+    /// Pages of the run ("" = whole book).
+    #[serde(default)]
+    pub trang: String,
+    pub pdf: Option<String>,
+    /// Counted from the saved files, not by a run (old work, or only part read).
+    #[serde(default)]
+    pub uoc_tinh: bool,
+}
+
+pub const PROGRESS_FILE: &str = "tien-do.json";
+
+fn write_progress(book: &Book, c: &Common, st: &BookStats, out: Option<&Path>) {
+    let p = Progress {
+        ten: st.ten.clone(),
+        kich_thuoc: book.bytes.len() as u64,
+        doan: st.doan,
+        da_dich: st.doan - st.doan_con_thieu,
+        xong: st.trang_thai == "xong",
+        trang: c.trang.clone().unwrap_or_default(),
+        pdf: out.map(|o| o.display().to_string()),
+        uoc_tinh: false,
+    };
+    let _ = write_atomic(&book.p(PROGRESS_FILE), &serde_json::to_vec_pretty(&p).unwrap_or_default());
+}
+
+/// The work folder of `pdf` under `work` (`<slug>-<6 of its hash>`), if any.
+/// `hash` gives the file's hash when the name alone does not tell.
+/// Work folder of a PDF under the `thu_muc` setting `work`: in the book store
+/// by its hash, else in the old layout (`work/<slug>-<hex6>`).
+pub fn work_dir_of(work: &Path, pdf: &Path, hash: &dyn Fn(&Path) -> Option<String>) -> Option<PathBuf> {
+    kho::store_for(work).locate(pdf, hash)
+}
+
+/// Old layout: found by name, by the file's hash when needed.
+pub fn legacy_work_dir(work: &Path, pdf: &Path, hash: &dyn Fn(&Path) -> Option<String>) -> Option<PathBuf> {
+    let stem = pdf.file_stem()?.to_string_lossy().to_string();
+    let pre = format!("{}-", slug(&stem));
+    let cands: Vec<PathBuf> = std::fs::read_dir(work)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.len() == pre.len() + 6 && n.starts_with(&pre) && n[pre.len()..].chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    if cands.is_empty() {
+        return None;
+    }
+    let size = std::fs::metadata(pdf).map(|m| m.len()).unwrap_or(0);
+    if let [one] = cands.as_slice() {
+        let known = std::fs::read(one.join(PROGRESS_FILE)).ok().and_then(|b| serde_json::from_slice::<Progress>(&b).ok());
+        if known.is_some_and(|k| k.kich_thuoc == size) {
+            return Some(one.clone());
+        }
+    }
+    let h = hash(pdf)?;
+    let want = format!("{pre}{}", &h[..6]);
+    cands.into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == want))
+}
+
+/// Pages of a PDF (`None` = not readable).
+pub fn pdf_pages(pdf: &Path) -> Option<usize> {
+    render::page_count(&std::fs::read(pdf).ok()?).ok()
+}
+
+/// Why `pdf` is over the book's size limits (`toi_da_trang`, `toi_da_mb`),
+/// `None` = within them. `pages` = its page count when known.
+pub fn over_limit(s: &config::Sach, bytes: u64, pages: Option<usize>) -> Option<String> {
+    let mb = bytes as f64 / 1_048_576.0;
+    if s.toi_da_mb > 0 && mb > s.toi_da_mb as f64 {
+        return Some(format!("{mb:.1} MB > {} MB", s.toi_da_mb));
+    }
+    match pages {
+        Some(n) if s.toi_da_trang > 0 && n > s.toi_da_trang => Some(format!("{n} trang > {}", s.toi_da_trang)),
+        _ => None,
+    }
+}
+
+/// blake3 of a file, first 16 hex (what `Book::open` names the work after).
+pub fn file_hash(pdf: &Path) -> Option<String> {
+    let bytes = std::fs::read(pdf).ok()?;
+    Some(blake3::hash(&bytes).to_hex()[..16].to_string())
+}
+
+/// How far the book of work folder `dir` is: `tien-do.json` when it is newer
+/// than the translations, else counted from `nguon.json` + `ban-dich.json`
+/// (and saved). `None` = nothing read from this book yet.
+pub fn progress_of(dir: &Path, pdf: &Path, figure: bool) -> Option<Progress> {
+    let mtime = |n: &str| std::fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok();
+    let saved = std::fs::read(dir.join(PROGRESS_FILE)).ok().and_then(|b| serde_json::from_slice::<Progress>(&b).ok());
+    if saved.is_some() && mtime(PROGRESS_FILE) >= mtime("ban-dich.json") {
+        return saved;
+    }
+    let src: Source = serde_json::from_slice(&std::fs::read(dir.join("nguon.json")).ok()?).ok()?;
+    let set: HashSet<usize> = src.pages.iter().map(|p| p.page).collect();
+    let items = items_of(&src, &set, figure);
+    let done: BTreeMap<String, Done> = std::fs::read(dir.join("ban-dich.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let n_done = items.iter().filter(|i| done_for(&done, &i.key, &i.text).is_some()).count();
+    // Only part of the book read so far: scale to the whole.
+    let read = src.pages.len() + src.no_text.len();
+    let total = if read > 0 && read < src.total_pages { items.len() * src.total_pages / read } else { items.len() };
+    let p = Progress {
+        ten: pdf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        kich_thuoc: std::fs::metadata(pdf).map(|m| m.len()).unwrap_or(0),
+        doan: total.max(n_done),
+        da_dich: n_done,
+        xong: saved.as_ref().is_some_and(|s| s.xong) && n_done >= items.len(),
+        trang: saved.as_ref().map(|s| s.trang.clone()).unwrap_or_default(),
+        pdf: saved.and_then(|s| s.pdf),
+        uoc_tinh: true,
+    };
+    let _ = write_atomic(&dir.join(PROGRESS_FILE), &serde_json::to_vec_pretty(&p).unwrap_or_default());
+    Some(p)
 }
 
 /// What one book's run did, for the summary at the end and `thong-ke.json`.
@@ -2059,6 +2262,9 @@ struct BookStats {
     pdf: Option<String>,
     loi: Option<String>,
     nhat_ky: Option<String>,
+    /// The project (id) and the book's key in it, to run it again.
+    du_an: String,
+    khoa: String,
 }
 
 fn ser_totals<S: serde::Serializer>(t: &pool::Totals, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -2108,11 +2314,11 @@ fn print_summary(books: &[BookStats], secs: u64, started: &chrono::DateTime<chro
     let n_ok = books.iter().filter(|b| b.trang_thai == "xong").count();
     let n_left = books.iter().filter(|b| b.trang_thai == "chua_xong").count();
     let n_err = books.iter().filter(|b| b.trang_thai == "loi").count();
-    eprintln!("\n{line}");
-    eprintln!("  THỐNG KÊ LẦN CHẠY");
-    eprintln!("{line}");
-    eprintln!("  Thời gian    {}  (bắt đầu {}, kết thúc {})", hms_vi(secs), started.format("%H:%M %d/%m"), chrono::Local::now().format("%H:%M %d/%m"));
-    eprintln!("  Sách         {} xong · {} chưa xong · {} lỗi  (tổng {})", n_ok, n_left, n_err, books.len());
+    say!("\n{line}");
+    say!("  THỐNG KÊ LẦN CHẠY");
+    say!("{line}");
+    say!("  Thời gian    {}  (bắt đầu {}, kết thúc {})", hms_vi(secs), started.format("%H:%M %d/%m"), chrono::Local::now().format("%H:%M %d/%m"));
+    say!("  Sách         {} xong · {} chưa xong · {} lỗi  (tổng {})", n_ok, n_left, n_err, books.len());
     let mut all = pool::Totals::default();
     let (mut pages, mut segs, mut new, mut miss, mut chars) = (0, 0, 0, 0, 0);
     for (i, b) in books.iter().enumerate() {
@@ -2127,186 +2333,555 @@ fn print_summary(books: &[BookStats], secs: u64, started: &chrono::DateTime<chro
             "chua_xong" => "CHƯA XONG",
             _ => "LỖI",
         };
-        eprintln!("{thin}");
-        eprintln!("  [{}] {}", i + 1, b.ten);
-        eprintln!("      Kết quả    {tag} · {}", hms_vi(b.giay));
+        say!("{thin}");
+        say!("  [{}] {}", i + 1, b.ten);
+        say!("      Kết quả    {tag} · {}", hms_vi(b.giay));
         if let Some(e) = &b.loi {
-            eprintln!("      Lỗi        {e}");
+            say!("      Lỗi        {e}");
             continue;
         }
         let scan = if b.trang_scan > 0 { format!(" (trong đó {} trang scan)", b.trang_scan) } else { String::new() };
-        eprintln!("      Trang      {}{scan}", num(b.trang as u64));
-        eprintln!(
+        say!("      Trang      {}{scan}", num(b.trang as u64));
+        say!(
             "      Đoạn       {} · dịch mới {} · đã có từ trước {} · còn thiếu {}",
             num(b.doan as u64), num(b.doan_dich_moi as u64), num(b.doan_da_co as u64), num(b.doan_con_thieu as u64)
         );
         if b.doan_con_thieu > 0 {
-            eprintln!("      Thiếu ở    {} trang — chạy lại để dịch tiếp", num(b.trang_con_thieu as u64));
+            say!("      Thiếu ở    {} trang — chạy lại để dịch tiếp", num(b.trang_con_thieu as u64));
         }
-        eprintln!("      Ký tự gốc  {}", big(b.ky_tu as u64));
+        say!("      Ký tự gốc  {}", big(b.ky_tu as u64));
         if b.ai.calls > 0 {
             let mins = (b.giay as f64 / 60.0).max(1.0 / 60.0);
-            eprintln!(
+            say!(
                 "      AI         {} lần gọi ({} lỗi) · token vào {} · ra {} · ≈ {:.2} USD",
                 num(b.ai.calls), num(b.ai.fails), big(b.ai.tokens_in()), big(b.ai.out), b.ai.usd
             );
-            eprintln!("      Tốc độ     {:.0} đoạn/phút", b.doan_dich_moi as f64 / mins);
+            say!("      Tốc độ     {:.0} đoạn/phút", b.doan_dich_moi as f64 / mins);
         }
         if let Some(p) = &b.pdf {
-            eprintln!("      PDF        {p} ({:.1} MB)", b.mb);
+            say!("      PDF        {p} ({:.1} MB)", b.mb);
         }
     }
-    eprintln!("{thin}");
-    eprintln!("  TỔNG");
-    eprintln!("      Trang {} · đoạn {} · dịch mới {} · còn thiếu {} · ký tự {}", num(pages as u64), num(segs as u64), num(new as u64), num(miss as u64), big(chars as u64));
+    say!("{thin}");
+    say!("  TỔNG");
+    say!("      Trang {} · đoạn {} · dịch mới {} · còn thiếu {} · ký tự {}", num(pages as u64), num(segs as u64), num(new as u64), num(miss as u64), big(chars as u64));
     if all.calls > 0 {
-        eprintln!("      Lần gọi AI   {} (được {}, lỗi {})", num(all.calls), num(all.ok), num(all.fails));
-        eprintln!(
+        say!("      Lần gọi AI   {} (được {}, lỗi {})", num(all.calls), num(all.ok), num(all.fails));
+        say!(
             "      Token vào    {}  (mới {} · đọc cache {} · ghi cache {})",
             big(all.tokens_in()), big(all.fresh_in), big(all.cache_read), big(all.cache_write)
         );
-        eprintln!("      Token ra     {}", big(all.out));
-        eprintln!("      Quy đổi      ≈ {:.2} USD (dùng gói thuê bao thì không trừ tiền)", all.usd);
+        say!("      Token ra     {}", big(all.out));
+        say!("      Quy đổi      ≈ {:.2} USD (dùng gói thuê bao thì không trừ tiền)", all.usd);
         if secs > 0 {
-            eprintln!("      Trung bình   {:.0} đoạn/phút · {} token/phút", new as f64 * 60.0 / secs as f64, big((all.tokens_in() + all.out) * 60 / secs));
+            say!("      Trung bình   {:.0} đoạn/phút · {} token/phút", new as f64 * 60.0 / secs as f64, big((all.tokens_in() + all.out) * 60 / secs));
         }
     }
     if let Some(p) = pool {
-        eprintln!("  Từng AI");
+        say!("  Từng AI");
         p.print_report();
     }
-    eprintln!("{line}");
+    say!("{line}");
 }
 
-/// `sach`: every PDF of a folder (or those in `tep`), by its config file.
-fn run_folder(folder: &Path, cfg_path: Option<&Path>, only: &[String], thu: bool, chi_dung: bool) -> Result<()> {
-    claude::ensure_dir(folder)?;
-    let path = cfg_path.map(Path::to_path_buf).unwrap_or_else(|| folder.join(config::FILE_NAME));
-    if !path.exists() {
-        config::create(folder, None, Path::new("work"))?;
-        eprintln!("Chưa có file cài đặt: đã tạo {} (mặc định: Claude, 80% sức máy).", path.display());
-    }
-    let cfg = config::load(&path)?;
-    config::remember(Path::new("work"), &path);
-    let work = cfg.sach.thu_muc_lam_viec.clone();
-    let mut pdfs: Vec<PathBuf> = std::fs::read_dir(folder)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")))
-        .collect();
-    pdfs.sort();
+/// Books of a project to run: `only` (keys, file names or paths, from the
+/// command line) or the ticked ones (`tep`), within the size limits.
+fn project_books(p: &duan::Project, cfg: &config::Config, only: &[String], quiet: bool) -> Vec<duan::Book> {
+    let mut books = p.books();
+    let canon = |x: &Path| std::fs::canonicalize(x).ok();
+    let matches = |b: &duan::Book, w: &str| b.key == w || file_name(&b.path) == w || (Path::new(w).is_absolute() && canon(Path::new(w)) == canon(&b.path));
     let want: Vec<&String> = if only.is_empty() { cfg.sach.tep.iter().collect() } else { only.iter().collect() };
     if !want.is_empty() {
         for w in &want {
-            if !pdfs.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == w.as_str())) {
-                eprintln!("Không thấy file \"{w}\" trong {} — bỏ qua.", folder.display());
+            if !quiet && !books.iter().any(|b| matches(b, w)) {
+                say!("Không thấy \"{w}\" trong dự án {} — bỏ qua.", p.meta.ten);
             }
         }
-        pdfs.retain(|p| p.file_name().is_some_and(|n| want.iter().any(|w| n.to_string_lossy() == w.as_str())));
+        books.retain(|b| want.iter().any(|w| matches(b, w)));
     }
-    if pdfs.is_empty() {
-        bail!("thư mục {} chưa có file PDF nào cần dịch", folder.display());
+    // The same file twice in the project (two folders): once.
+    let mut seen = HashSet::new();
+    books.retain(|b| std::fs::metadata(&b.path).map(|m| seen.insert((file_name(&b.path), m.len()))).unwrap_or(true));
+    // Size limits (a file named on the command line is always done).
+    if only.is_empty() && (cfg.sach.toi_da_trang > 0 || cfg.sach.toi_da_mb > 0) {
+        books.retain(|b| {
+            let bytes = std::fs::metadata(&b.path).map(|m| m.len()).unwrap_or(0);
+            let pages = if cfg.sach.toi_da_trang > 0 { pdf_pages(&b.path) } else { None };
+            match over_limit(&cfg.sach, bytes, pages) {
+                Some(why) => {
+                    if !quiet {
+                        say!("Bỏ qua {} ({why} — giới hạn trong tab Chọn sách).", b.key);
+                    }
+                    false
+                }
+                None => true,
+            }
+        });
     }
-    let out_dir = folder.join("da-dich");
-    claude::ensure_dir(&out_dir)?;
-    let pool = if thu || chi_dung { None } else { Some(build_pool(&cfg, &work)?) };
+    books
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// The projects `du-an chay` runs: named ones, else the ticked ones, else
+/// the one open last; `tep` given as a path and no name: the project of that file.
+fn projects_to_run(names: &[String], all: bool, only: &[String]) -> Result<Vec<duan::Project>> {
+    if all {
+        return Ok(duan::Project::list());
+    }
+    if !names.is_empty() {
+        return names.iter().map(|n| duan::Project::find(n).ok_or_else(|| anyhow!("không có dự án \"{n}\" (xem: pdf2pdf du-an)"))).collect();
+    }
+    // F5 in the settings screen: the open project and the ticked ones.
+    let plan = duan::take_plan();
+    if !plan.is_empty() {
+        return Ok(plan);
+    }
+    if let Some(f) = only.iter().find(|w| Path::new(w.as_str()).is_file()) {
+        if let Some((p, _)) = duan::Project::holding(Path::new(f)) {
+            return Ok(vec![p]);
+        }
+    }
+    let ticked: Vec<duan::Project> = duan::Project::list().into_iter().filter(|p| p.meta.chon).collect();
+    if !ticked.is_empty() {
+        return Ok(ticked);
+    }
+    duan::last_open().map(|p| vec![p]).ok_or_else(|| anyhow!("chưa chọn dự án nào (tab Dự án trong DICH-SACH.bat, hoặc: pdf2pdf du-an chay <tên>)"))
+}
+
+/// The project the settings screen opens: the one holding `what` (a
+/// project folder, a book folder, a PDF), else the last one opened.
+fn project_for_ui(what: Option<&Path>) -> Result<duan::Project> {
+    let old = Path::new("sach");
+    match what {
+        Some(p) if p.is_file() => {
+            if let Some((pr, _)) = duan::Project::holding(p) {
+                return Ok(pr);
+            }
+            let mut pr = match duan::last_open().or_else(|| duan::Project::list().into_iter().next()) {
+                Some(pr) => pr,
+                None => duan::Project::create("Dự án đầu tiên", None)?,
+            };
+            pr.add_source(p)?;
+            Ok(pr)
+        }
+        Some(p) if duan::is_project(p) || p.join(config::FILE_NAME).is_file() || !p.exists() => {
+            claude::ensure_dir(p)?;
+            duan::Project::for_folder(p)
+        }
+        Some(p) => {
+            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let found = duan::Project::list()
+                .into_iter()
+                .find(|pr| pr.meta.nguon.iter().any(|s| std::fs::canonicalize(&s.duong_dan).ok().as_deref() == Some(c.as_path())));
+            if let Some(pr) = found {
+                return Ok(pr);
+            }
+            let name = c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Dự án".into());
+            let from = duan::last_open().map(|p| p.dir);
+            let mut pr = duan::Project::create(&name, from.as_deref())?;
+            pr.add_source(&c)?;
+            Ok(pr)
+        }
+        None => {
+            if let Some(p) = duan::last_open() {
+                return Ok(p);
+            }
+            if old.join(config::FILE_NAME).is_file() || std::fs::read_dir(old).is_ok_and(|mut d| d.next().is_some()) {
+                return duan::Project::for_folder(old);
+            }
+            match duan::Project::list().into_iter().next() {
+                Some(p) => Ok(p),
+                None => duan::Project::create("Dự án đầu tiên", None),
+            }
+        }
+    }
+}
+
+/// `sach <folder>`: an old book folder runs as its project (made once).
+fn run_folder(folder: &Path, cfg_path: Option<&Path>, only: &[String], thu: bool, chi_dung: bool) -> Result<()> {
+    claude::ensure_dir(folder)?;
+    let p = duan::Project::for_folder(folder)?;
+    if !duan::is_project(folder) {
+        say!("Thư mục {} chạy như dự án \"{}\" (bản dịch: {}).", folder.display(), p.meta.ten, p.out_root().display());
+    }
+    run_projects(&[p], cfg_path, only, thu, chi_dung)
+}
+
+const LAST_RUN_FILE: &str = "lan-chay-cuoi.json";
+
+/// One project of a run.
+struct Part {
+    p: duan::Project,
+    path: PathBuf,
+    cfg: config::Config,
+    list: Vec<duan::Book>,
+}
+
+/// Run projects one after the other with one AI queue (`Pool`). While it
+/// runs, the settings files are followed and the run screen takes keys
+/// (pause, stop gently, leave a book, open the settings): `live`.
+fn run_projects(projects: &[duan::Project], cfg_path: Option<&Path>, only: &[String], thu: bool, chi_dung: bool) -> Result<()> {
+    let live_run = !thu && !chi_dung;
+    let mut parts: Vec<Part> = Vec::new();
+    for p in projects {
+        let path = cfg_path.filter(|_| projects.len() == 1).map(Path::to_path_buf).unwrap_or_else(|| p.cfg_path());
+        if !path.exists() {
+            config::create(&p.dir, None, Path::new(kho::DEFAULT_WORK))?;
+        }
+        let cfg = config::load(&path)?;
+        let list = project_books(p, &cfg, only, false);
+        if list.is_empty() {
+            say!("Dự án \"{}\" chưa có sách nào cần dịch — bỏ qua.", p.meta.ten);
+            continue;
+        }
+        claude::ensure_dir(&p.out_root())?;
+        if live_run {
+            if let Some(pid) = live::running_elsewhere(&p.out_root()) {
+                say!(
+                    "Dự án \"{}\" đang được dịch ở một cửa sổ khác (tiến trình {pid}) — bỏ qua. Thay đổi trong màn hình cài đặt tự áp dụng vào lần chạy đó.",
+                    p.meta.ten
+                );
+                continue;
+            }
+        }
+        config::remember(Path::new(kho::DEFAULT_WORK), &path);
+        parts.push(Part { p: p.clone(), path, cfg, list });
+    }
+    if parts.is_empty() {
+        bail!("không có sách nào cần dịch");
+    }
+    let multi = parts.len() > 1;
+    let label = |p: &duan::Project, b: &duan::Book| if multi { format!("{} › {}", p.meta.ten, b.key) } else { b.key.clone() };
+    let all_names = |parts: &[Part]| parts.iter().flat_map(|x| x.list.iter().map(|b| label(&x.p, b))).collect::<Vec<_>>();
+    let work = parts[0].cfg.sach.thu_muc_lam_viec.clone();
+    let mut pool: Option<Arc<Pool>> = if live_run { Some(Arc::new(build_pool(&parts[0].cfg, &work)?)) } else { None };
+    if let Some(p) = &pool {
+        live::set_pool(p.clone());
+    }
+    live::set_books(&all_names(&parts));
+    let screen = if live_run { live::Screen::start(&parts[0].p.dir) } else { None };
     let started = chrono::Local::now();
     let t_run = std::time::Instant::now();
     let mut stats: Vec<BookStats> = Vec::new();
     let (mut ok, mut left, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, pdf) in pdfs.iter().enumerate() {
-        let name = pdf.file_name().unwrap().to_string_lossy().to_string();
-        eprintln!("\n>>> [{}/{}] {name}", i + 1, pdfs.len());
-        let c = Common {
-            pdf: pdf.clone(),
-            trang: (!cfg.sach.trang.trim().is_empty()).then(|| cfg.sach.trang.clone()),
-            thu_muc: work.clone(),
-            ngon_ngu: cfg.sach.ngon_ngu.clone(),
-            chu_trong_hinh: cfg.sach.chu_trong_hinh,
-        };
-        let t_book = std::time::Instant::now();
-        if chi_dung {
-            match build_book(&c, &cfg) {
-                Ok((out, mut st)) => {
-                    let name_out = if st.doan_con_thieu > 0 {
-                        out.file_name().unwrap().to_string_lossy().replace(".pdf", ".DO-DANG.pdf")
+    let mut met: HashSet<String> = HashSet::new();
+    let mut stopped_early = false;
+    let mut first = true;
+    let mut per_project: Vec<(PathBuf, Vec<BookStats>)> = Vec::new();
+    'projects: for pi in 0..parts.len() {
+        if live::draining() {
+            stopped_early = true;
+            break;
+        }
+        let (dir_out, path) = (parts[pi].p.out_root(), parts[pi].path.clone());
+        let _watch = live_run.then(|| live::Watcher::start(path.clone(), &dir_out));
+        live::set_cfg(None);
+        if multi {
+            say!("\n=== Dự án: {} ({} sách) ===", parts[pi].p.meta.ten, parts[pi].list.len());
+        }
+        let n0 = stats.len();
+        loop {
+            if live::draining() {
+                stopped_early = true;
+                break;
+            }
+            // Settings and book list as they are now (changed in the settings
+            // screen while the last book ran: unticked books are left out, new
+            // ones join). A new project: its settings.
+            if live_run && !first {
+                if let Ok(c) = config::load(&path) {
+                    parts[pi].cfg = c;
+                }
+                let l = project_books(&parts[pi].p, &parts[pi].cfg, only, true);
+                parts[pi].list = l;
+                live::set_books(&all_names(&parts));
+                if let Some(p) = &pool {
+                    for m in p.apply(&parts[pi].cfg) {
+                        say!("Cài đặt: {m}");
+                    }
+                    // Accounts added since the start: a new pool (no call is out now).
+                    let new = p.missing(&parts[pi].cfg);
+                    if !new.is_empty() {
+                        match Pool::build(&parts[pi].cfg, &work) {
+                            Ok((np, _)) => {
+                                say!("Thêm tài khoản {} vào lần chạy.", new.join(", "));
+                                let np = Arc::new(np);
+                                live::set_pool(np.clone());
+                                pool = Some(np);
+                            }
+                            Err(e) => say!("Chưa thêm được tài khoản {}: {e:#}", new.join(", ")),
+                        }
+                    }
+                }
+            }
+            first = false;
+            let part = &parts[pi];
+            let Some(book) = part.list.iter().find(|b| !met.contains(&label(&part.p, b)) && !live::skipped(&label(&part.p, b))).cloned() else { break };
+            let name = label(&part.p, &book);
+            met.insert(name.clone());
+            let i = part.list.iter().position(|b| b == &book).unwrap_or(0);
+            say!("\n>>> [{}/{}] {name}", i + 1, part.list.len());
+            live::begin_book(&name);
+            let cfg = part.cfg.clone();
+            let out_dir = part.p.out_dir(&book);
+            claude::ensure_dir(&out_dir)?;
+            let c = Common {
+                pdf: book.path.clone(),
+                trang: (!cfg.sach.trang.trim().is_empty()).then(|| cfg.sach.trang.clone()),
+                thu_muc: work.clone(),
+                ngon_ngu: cfg.sach.ngon_ngu.clone(),
+                chu_trong_hinh: cfg.sach.chu_trong_hinh,
+            };
+            let t_book = std::time::Instant::now();
+            let failed_book = |e: anyhow::Error| BookStats {
+                ten: name.clone(),
+                trang_thai: "loi".into(),
+                giay: t_book.elapsed().as_secs(),
+                loi: Some(format!("{e:#}")),
+                ..Default::default()
+            };
+            if chi_dung {
+                match build_book(&c, &cfg) {
+                    Ok((out, mut st)) => {
+                        let name_out = if st.doan_con_thieu > 0 {
+                            out.file_name().unwrap().to_string_lossy().replace(".pdf", ".DO-DANG.pdf")
+                        } else {
+                            out.file_name().unwrap().to_string_lossy().to_string()
+                        };
+                        let dst = out_dir.join(name_out);
+                        let _ = std::fs::copy(&out, &dst);
+                        st.ten = name.clone();
+                        st.pdf = Some(dst.display().to_string());
+                        if st.trang_thai == "xong" { ok.push(name.clone()) } else { left.push(name.clone()) }
+                        stats.push(st);
+                    }
+                    Err(e) => {
+                        say!("Lỗi với {name}: {e:#}");
+                        stats.push(failed_book(e));
+                        failed.push(name.clone());
+                    }
+                }
+                continue;
+            }
+            match run_book(&c, &cfg, pool.as_deref(), false) {
+                Ok((complete, out, mut st)) => {
+                    st.ten = name.clone();
+                    if let Some(o) = out {
+                        let dst = out_dir.join(o.file_name().unwrap());
+                        let _ = std::fs::copy(&o, &dst);
+                        st.pdf = Some(dst.display().to_string());
+                    }
+                    if complete {
+                        stats.push(st);
+                        ok.push(name.clone());
+                        live::end_book(&name, live::BookState::Done, "");
+                    } else if live::leaving_book() {
+                        st.loi = Some("bỏ giữa chừng theo lệnh (chạy lại để dịch tiếp)".into());
+                        stats.push(st);
+                        left.push(name.clone());
+                        say!("Đã bỏ {name} — sang sách sau.");
+                        live::end_book(&name, live::BookState::Skip, "bỏ giữa chừng");
+                    } else if live::draining() {
+                        stats.push(st);
+                        left.push(name.clone());
+                        live::end_book(&name, live::BookState::Left, "dừng êm");
+                        stopped_early = true;
+                        per_project.push((dir_out.clone(), stats[n0..].to_vec()));
+                        break 'projects;
                     } else {
-                        out.file_name().unwrap().to_string_lossy().to_string()
-                    };
-                    let dst = out_dir.join(name_out);
-                    let _ = std::fs::copy(&out, &dst);
-                    st.pdf = Some(dst.display().to_string());
-                    if st.trang_thai == "xong" { ok.push(name) } else { left.push(name) }
-                    stats.push(st);
+                        stats.push(st);
+                        left.push(name.clone());
+                        live::end_book(&name, live::BookState::Left, "hết hạn mức");
+                        say!("Mọi AI đều đã hết hạn mức — dừng. Phần đã dịch được giữ.");
+                        stopped_early = true;
+                        per_project.push((dir_out.clone(), stats[n0..].to_vec()));
+                        break 'projects;
+                    }
                 }
                 Err(e) => {
-                    eprintln!("Lỗi với {name}: {e:#}");
-                    stats.push(BookStats { ten: name.clone(), trang_thai: "loi".into(), giay: t_book.elapsed().as_secs(), loi: Some(format!("{e:#}")), ..Default::default() });
-                    failed.push(name);
+                    say!("Lỗi với {name}: {e:#}");
+                    stats.push(failed_book(e));
+                    failed.push(name.clone());
+                    live::end_book(&name, live::BookState::Error, "");
                 }
             }
-            continue;
         }
-        match run_book(&c, &cfg, pool.as_ref(), false) {
-            Ok((complete, out, mut st)) => {
-                if let Some(o) = out {
-                    let dst = out_dir.join(o.file_name().unwrap());
-                    let _ = std::fs::copy(&o, &dst);
-                    st.pdf = Some(dst.display().to_string());
-                }
-                stats.push(st);
-                if complete {
-                    ok.push(name);
+        per_project.push((dir_out, stats[n0..].to_vec()));
+    }
+    // Books not reached (the run stopped early, or left out) count as not done.
+    for part in &parts {
+        let mut extra = Vec::new();
+        for b in &part.list {
+            let name = label(&part.p, b);
+            if !stats.iter().any(|s| s.ten == name) {
+                let why = if live::skipped(&name) {
+                    "bỏ qua trong lần chạy này (theo lệnh)"
+                } else if stopped_early {
+                    "chưa tới lượt (lần chạy dừng sớm)"
                 } else {
-                    left.push(name);
-                    eprintln!("Mọi AI đều đã hết hạn mức — dừng. Phần đã dịch được giữ.");
-                    break;
-                }
+                    "chưa tới lượt"
+                };
+                let s = BookStats { ten: name.clone(), trang_thai: "chua_xong".into(), loi: Some(why.into()), ..Default::default() };
+                extra.push(s.clone());
+                stats.push(s);
+                left.push(name);
             }
-            Err(e) => {
-                eprintln!("Lỗi với {name}: {e:#}");
-                stats.push(BookStats {
-                    ten: name.clone(),
-                    trang_thai: "loi".into(),
-                    giay: t_book.elapsed().as_secs(),
-                    loi: Some(format!("{e:#}")),
-                    ..Default::default()
-                });
-                failed.push(name);
+        }
+        if !extra.is_empty() {
+            match per_project.iter_mut().find(|(d, _)| *d == part.p.out_root()) {
+                Some((_, v)) => v.extend(extra),
+                None => per_project.push((part.p.out_root(), extra)),
             }
         }
     }
-    // Books not reached (the run stopped early) count as not done.
-    for pdf in &pdfs {
-        let name = pdf.file_name().unwrap().to_string_lossy().to_string();
-        if !stats.iter().any(|b| b.ten == name) {
-            stats.push(BookStats { ten: name.clone(), trang_thai: "chua_xong".into(), loi: Some("chưa tới lượt (lần chạy dừng sớm)".into()), ..Default::default() });
-            left.push(name);
+    let keys: HashMap<String, (String, String)> =
+        parts.iter().flat_map(|part| part.list.iter().map(move |b| (label(&part.p, b), (part.p.id.clone(), b.key.clone())))).collect();
+    for st in stats.iter_mut().chain(per_project.iter_mut().flat_map(|(_, v)| v.iter_mut())) {
+        if let Some((id, key)) = keys.get(&st.ten) {
+            st.du_an = id.clone();
+            st.khoa = key.clone();
         }
     }
+    drop(screen);
+    let pool = pool.as_deref();
     let secs = t_run.elapsed().as_secs();
-    print_summary(&stats, secs, &started, pool.as_ref());
-    // For DICH-SACH.bat's menu after the run (and a record of the run).
-    let total = pool.as_ref().map(|p| p.totals()).unwrap_or_default();
-    let report = json!({"bat_dau": started.to_rfc3339(), "ket_thuc": chrono::Local::now().to_rfc3339(), "giay": secs,
-        "sach": stats, "ai": pool.as_ref().map(|p| p.report()), "tong_usd": total.usd});
-    let _ = std::fs::write(out_dir.join("thong-ke.json"), serde_json::to_vec_pretty(&report).unwrap_or_default());
-    eprintln!("\n=== KẾT QUẢ ===");
+    print_summary(&stats, secs, &started, pool);
+    // For the settings screen / DICH-SACH.bat after the run (and a record of it).
+    let total = pool.map(|p| p.totals()).unwrap_or_default();
+    for (dir, st) in &per_project {
+        let report = json!({"bat_dau": started.to_rfc3339(), "ket_thuc": chrono::Local::now().to_rfc3339(), "giay": secs,
+            "sach": st, "ai": pool.map(|p| p.report()), "tong_usd": total.usd});
+        let _ = std::fs::write(dir.join("thong-ke.json"), serde_json::to_vec_pretty(&report).unwrap_or_default());
+    }
+    // Next to the program (DICH-SACH.bat reads it for the menu after the run).
+    let projects: Vec<serde_json::Value> = parts.iter().map(|x| json!({"id": x.p.id, "ten": x.p.meta.ten, "da_dich": x.p.out_root()})).collect();
+    let _ = std::fs::write(
+        config::home_dir().join(LAST_RUN_FILE),
+        serde_json::to_vec_pretty(&json!({"bat_dau": started.to_rfc3339(), "ket_thuc": chrono::Local::now().to_rfc3339(), "giay": secs,
+            "du_an": projects, "sach": stats, "tong_usd": total.usd}))
+        .unwrap_or_default(),
+    );
+    say!("\n=== KẾT QUẢ ===");
     for n in &ok {
-        eprintln!("  XONG       {n}");
+        say!("  XONG       {n}");
     }
     for n in &left {
-        eprintln!("  CHƯA XONG  {n} (chạy lại để dịch tiếp)");
+        say!("  CHƯA XONG  {n} (chạy lại để dịch tiếp)");
     }
     for n in &failed {
-        eprintln!("  LỖI        {n}");
+        say!("  LỖI        {n}");
     }
-    eprintln!("Sách đã dịch nằm trong: {}", out_dir.display());
+    for part in &parts {
+        say!("Bản dịch của \"{}\": {}", part.p.meta.ten, part.p.out_root().display());
+    }
     if !left.is_empty() || !failed.is_empty() {
         bail!("chưa xong hết");
     }
     Ok(())
 }
+
+/// `du-an`: make, fill, show, run projects.
+fn du_an_cmd(lenh: Option<DuAnCmd>) -> Result<()> {
+    let get = |w: &str| duan::Project::find(w).ok_or_else(|| anyhow!("không có dự án \"{w}\" (xem: pdf2pdf du-an)"));
+    match lenh {
+        Some(DuAnCmd::Chay { du_an, tat_ca, tep, thu, chi_dung }) => {
+            let ps = projects_to_run(&du_an, tat_ca, &tep)?;
+            return run_projects(&ps, None, &tep, thu, chi_dung);
+        }
+        Some(DuAnCmd::Tao { ten, nguon }) => {
+            let mut p = duan::Project::create(&ten, None)?;
+            for n in &nguon {
+                println!("{}", p.add_source(n)?);
+            }
+            println!("Đã tạo dự án \"{}\" ({}): {}", p.meta.ten, p.id, p.dir.display());
+        }
+        Some(DuAnCmd::Them { du_an, nguon }) => {
+            let mut p = get(&du_an)?;
+            for n in &nguon {
+                println!("{}", p.add_source(n)?);
+            }
+        }
+        Some(DuAnCmd::Xem { du_an }) => {
+            let p = get(&du_an)?;
+            let hashes = kho::Hashes::load(Path::new(kho::DEFAULT_WORK));
+            let cfg = config::load(&p.cfg_path()).unwrap_or_default();
+            println!("Dự án \"{}\" ({}) — {}", p.meta.ten, p.id, p.dir.display());
+            for s in &p.meta.nguon {
+                println!("  nguồn: {}", s.duong_dan.display());
+            }
+            for b in p.books() {
+                let prog = work_dir_of(Path::new(kho::DEFAULT_WORK), &b.path, &|q| hashes.get(q)).and_then(|d| progress_of(&d, &b.path, cfg.sach.chu_trong_hinh));
+                let st = match prog {
+                    Some(g) if g.xong => "xong".to_string(),
+                    Some(g) if g.doan > 0 => format!("{}%", g.da_dich * 100 / g.doan),
+                    _ => "chưa dịch".into(),
+                };
+                println!("  {:<10} {}", st, b.key);
+            }
+            hashes.save();
+            return Ok(());
+        }
+        None => {}
+    }
+    let hashes = kho::Hashes::load(Path::new(kho::DEFAULT_WORK));
+    let list = duan::Project::list();
+    println!("Các dự án ({}):", duan::root().display());
+    if list.is_empty() {
+        println!("  (chưa có) — tạo: pdf2pdf du-an tao \"Mạch máu\" --nguon D:\\Sach\\Mach-mau");
+    }
+    for p in &list {
+        let s = duan::stats(p, &hashes);
+        let mark = if p.meta.chon { "[x]" } else { "[ ]" };
+        println!("  {mark} {} ({}) — {} sách: xong {}, dở {}, chưa {} · {} trang · {}%", p.meta.ten, p.id, s.books, s.done, s.part, s.new, s.pages, s.pct());
+    }
+    hashes.save();
+    Ok(())
+}
+
+/// `kho`: list, move, add the book stores; take over old `work/`.
+fn kho_cmd(lenh: Option<KhoCmd>) -> Result<()> {
+    match lenh {
+        None => {}
+        Some(KhoCmd::Chuyen { thu_muc }) => {
+            let store = kho::store_for(&thu_muc);
+            let (moved, left) = kho::migrate(&thu_muc, &store)?;
+            println!("Đã chuyển {} sách vào {}.", moved.len(), store.root.join("sach").display());
+            for l in &left {
+                println!("  giữ lại: {l}");
+            }
+        }
+        Some(KhoCmd::DoiCho { den, ten }) => {
+            let to = kho::move_store(ten.as_deref(), &den)?;
+            println!("Đã dời kho sang {}.", to.display());
+        }
+        Some(KhoCmd::Them { ten, duong_dan, mac_dinh }) => {
+            kho::add_store(&ten, &duong_dan, mac_dinh)?;
+            println!("Đã thêm kho \"{ten}\".");
+        }
+        Some(KhoCmd::MacDinh { ten }) => {
+            kho::set_default(&ten)?;
+            println!("Sách mới sẽ vào kho \"{ten}\".");
+        }
+    }
+    let l = kho::List::load();
+    println!("\nCác kho sách ({}):", kho::list_path().display());
+    for e in &l.kho {
+        let root = kho::List::path_of(e);
+        let n = std::fs::read_dir(root.join("sach")).map(|r| r.flatten().filter(|e| e.path().is_dir()).count()).unwrap_or(0);
+        let mark = if e.ten == l.mac_dinh { " (sách mới vào đây)" } else { "" };
+        println!("  {} — {} — {n} sách{mark}", e.ten, root.display());
+    }
+    let old = Path::new(kho::DEFAULT_WORK);
+    let left = std::fs::read_dir(old).map(|r| r.flatten().filter(|e| e.path().join("nguon.json").is_file()).count()).unwrap_or(0);
+    if left > 0 {
+        println!("\nCòn {left} sách ở {} (kiểu cũ): tự chuyển khi dịch tới, hoặc chuyển hết: pdf2pdf kho chuyen", old.display());
+    }
+    Ok(())
+}
+
 
 /// `kiem-tra`: the file, the machine, each AI (found? key?) and, unless told
 /// not to, one short real translation per AI, all at once.
@@ -2474,10 +3049,13 @@ fn main() -> Result<()> {
             }
             cfg.sach.viet_gon &= !khong_rut_gon;
             cfg.sach.doc_trang_scan &= !khong_scan;
-            let pool = if thu { None } else { Some(build_pool(&cfg, &c.thu_muc)?) };
+            let pool = if thu { None } else { Some(Arc::new(build_pool(&cfg, &c.thu_muc)?)) };
+            if let Some(p) = &pool {
+                live::set_pool(p.clone());
+            }
             let started = chrono::Local::now();
-            let (complete, _, st) = run_book(&c, &cfg, pool.as_ref(), khong_dung)?;
-            print_summary(std::slice::from_ref(&st), st.giay, &started, pool.as_ref());
+            let (complete, _, st) = run_book(&c, &cfg, pool.as_deref(), khong_dung)?;
+            print_summary(std::slice::from_ref(&st), st.giay, &started, pool.as_deref());
             if !complete {
                 return Err(anyhow!("chưa dịch xong (mọi AI đều hết hạn mức) — chạy lại lệnh để dịch tiếp"));
             }
@@ -2497,6 +3075,17 @@ fn main() -> Result<()> {
             config::remember(work, &path);
             println!("File cài đặt: {}", path.display());
             println!("{}", config::summary(&cfg));
+        }
+        Cmd::GiaoDien { thu_muc_sach } => {
+            if let ui::Outcome::Quit = ui::run(project_for_ui(thu_muc_sach.as_deref())?)? {
+                std::process::exit(3);
+            }
+        }
+        Cmd::Kho { lenh } => kho_cmd(lenh)?,
+        Cmd::DuAn { lenh } => du_an_cmd(lenh)?,
+        Cmd::HanMuc => {
+            let (reg, _) = config::Registry::load(&config::registry_path())?;
+            hanmuc::print_report(&reg.ai);
         }
         Cmd::KiemTra { thu_muc_sach, cau_hinh, khong_goi } => {
             let path = cau_hinh.unwrap_or_else(|| thu_muc_sach.join(config::FILE_NAME));

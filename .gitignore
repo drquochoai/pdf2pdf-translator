@@ -7,3 +7,11 @@ khoa-api.env
 target-dev/
 *.zip
 dist/
+
+tai-khoan.toml
+dang-nhap/
+.bo-qua-cai-dat
+*.tmp
+kho/
+kho.toml
+lan-chay-cuoi.json

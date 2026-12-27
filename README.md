@@ -50,15 +50,16 @@ Dịch xong, thư mục **`sach\da-dich`** tự mở ra. Sách tiếng Việt c�
 
 ## Đổi ngôn ngữ đích, chọn trang
 
-Trong cửa sổ đen, gõ `s` để mở file cài đặt (`cau-hinh.toml`) bằng Notepad:
+Bấm đúp `DICH-SACH.bat`: màn hình cài đặt hiện ra (bấm chuột hoặc phím mũi tên, sửa là tự lưu). Tab **2 Phiên, Phần cứng & Dịch**:
 
-- `ngon_ngu = "vi"` → ngôn ngữ đích. Ví dụ `"en"` tiếng Anh, `"fr"` tiếng Pháp, `"ru"` tiếng Nga, `"de"` tiếng Đức.
-- `trang = ""` → cả cuốn. `trang = "1,3,5"` hoặc `"10-20"` → chỉ các trang đó. Phần này ra **file riêng**
+- **Ngôn ngữ đích**: `vi` tiếng Việt, `en` tiếng Anh, `fr` tiếng Pháp, `ru` tiếng Nga, `de` tiếng Đức…
+- **Trang cần dịch**: trống = cả cuốn; `1,3,5` hoặc `10-20` = chỉ các trang đó. Phần này ra **file riêng**
   (`ten-sach.vi.trang-1,3,5.pdf`), không bao giờ ghi đè bản dịch cả cuốn. Mặc định file này **chỉ gồm các trang
-  đã chọn** (`chi_xuat_trang_chon = true`); đặt `false` để ra cả cuốn, trang không chọn giữ bản gốc.
-- Có cả Claude lẫn ChatGPT? Đổi `bat = false` thành `bat = true` ở khối AI đó: các AI **dịch cùng lúc**, nhanh hơn.
+  đã chọn** (dòng *PDF chỉ gồm trang chọn*); tắt dòng đó để ra cả cuốn, trang không chọn giữ bản gốc.
+- Có cả Claude lẫn ChatGPT, hay nhiều tài khoản? Tab **Tài khoản AI**: bấm `+ Thêm` hoặc bật ô `[ ]`. Các AI **dịch
+  cùng lúc**, nhanh hơn. Tài khoản dùng chung cho mọi thư mục sách.
 
-Lưu (Ctrl+S), đóng Notepad, gõ `t` để kiểm tra lại.
+Bấm **F6** để kiểm tra, **F5** để dịch.
 
 **Sách gốc** viết bằng tiếng gì cũng được: Anh, Pháp, Nga, Trung, Nhật, Đức…
 **Ngôn ngữ đích** hiện hỗ trợ chữ Latinh, Kirin, Hy Lạp (Việt, Anh, Pháp, Nga, Đức, Tây Ban Nha…).

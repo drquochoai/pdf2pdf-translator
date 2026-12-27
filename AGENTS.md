@@ -37,22 +37,57 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 - `crates/agent/src/main.rs` — lệnh `tach`, `dich`, `dung`, `xem`, `sach`, `cau-hinh`, `kiem-tra`; chia lô;
   lượt viết gọn; quét chữ sót.
 - `crates/agent/src/config.rs` — `cau-hinh.toml` (mẫu: `cau-hinh.mau.toml`, nhúng vào chương trình); mỗi thư mục
-  sách một file; khóa API chỉ theo tên (biến môi trường / `khoa-api.env`).
+  sách một file. Tài khoản AI dùng chung cả máy: `tai-khoan.toml` (`Registry`) cạnh chương trình (`home_dir`);
+  sách chọn bằng `[sach] tai_khoan`; `[[ai]]` cũ trong file sách tự chuyển sang khi `load`. Khóa API chỉ theo tên
+  (biến môi trường / `khoa-api.env`).
+- `crates/agent/src/ui.rs` — `giao-dien [thư mục|pdf]` (`main::project_for_ui`; không ghi = dự án mở lần trước):
+  màn hình cài đặt của một dự án (ratatui, chuột + phím, 5 tab: 0 Dự án — danh sách + % (`duan::stats`), mở / tạo /
+  xóa / đánh dấu chạy nối tiếp, nguồn (thêm = kéo thả / dán, không chép); F5 → `duan::plan_run` (`.chay.txt`, đọc
+  một lần bởi `projects_to_run`); 1 Tài khoản AI, 2 Phiên,
+  Phần cứng & Dịch, 3 Chọn sách — explorer: tìm, sắp xếp, giới hạn `toi_da_trang`/`toi_da_mb` (`main::over_limit`),
+  4 Mở nhanh — hạn mức / cài đặt mở cửa sổ PowerShell riêng `-NoExit`), lưu
+  ngay mỗi thay đổi (`toml_edit` giữ ghi chú), thêm tài khoản + mở cửa sổ đăng nhập, nhập khóa vào `khoa-api.env`.
+  Sách = khóa `"<nhãn nguồn>/<đường dẫn con>"` (`App::paths` → file thật). Trạng thái từng PDF lấy từ tiến trình
+  trong kho (`main::progress_of`, tìm theo băm); bản dịch: `da-dich` của dự án, rồi `da-dich` cạnh PDF; file trùng
+  băm = `same_as`. Del sách / nguồn = bỏ khỏi dự án (file giữ nguyên); xóa dự án = vào Thùng rác.
+- `crates/agent/src/duan.rs` — dự án: `<kho mặc định>/du-an/<da-xxxxxx>/` (`du-an.toml`, `cau-hinh.toml`,
+  `da-dich/<nhóm>/`); nguồn = thư mục (cả thư mục con) / file ở đâu cũng được; `bo` = sách bỏ ra; `for_folder` biến
+  thư mục sách kiểu cũ thành dự án (một lần). `pdf2pdf du-an [tao|them|xem|chay]`; `run_projects` chạy nhiều dự án
+  một hàng đợi AI; sau lần chạy ghi `<home>/lan-chay-cuoi.json` (có `du_an` + `khoa` từng sách, cho menu của .bat).
+- `crates/agent/src/hanmuc.rs` — hạn mức + giờ hồi: Claude (`/api/oauth/usage`, token OAuth đi qua stdin của curl),
+  Codex (`rate_limits` trong `sessions/*.jsonl`), đọc giờ hồi từ câu báo lỗi; `pdf2pdf han-muc`. `pool` dùng để
+  chờ tới giờ hồi khi `cho_han_muc`.
+- `crates/agent/src/kho.rs` — kho sách: tiến trình mỗi sách ở `<kho>/sach/<băm16>/` (theo nội dung, đổi tên / dời
+  file vẫn nhận ra), `sach.json`, `.ma-bam.json` (`Hashes`), nhiều kho (`<home>/kho.toml`, `pdf2pdf kho`), dời kho,
+  chuyển `work/<slug>-<hex6>` cũ (tự khi `Book::open`, hoặc `kho chuyen`). `thu_muc` = "work" → kho của máy; khác →
+  thư mục đó là một kho riêng (test). Thiết kế dự án / đóng gói / dịch lại: `docs/THIET-KE-DU-AN.md`.
+- `crates/agent/src/live.rs` — lần chạy đang diễn ra: `say!` (thay `eprintln!`; màn hình chạy → bảng nhật ký,
+  console thường → xóa dòng tiến độ trước), dòng tiến độ ghi đè tại chỗ (`tick`), màn hình chạy ratatui trên stderr
+  (P tạm dừng, S / Ctrl+C dừng êm, X bỏ sách, C mở cài đặt), `Watcher` đọc lại cài đặt → `Pool::apply`, khóa
+  `da-dich/.dang-chay.json`. `pool::run` chỉ xét `halt` / `paused` trước khi lấy việc: lượt đã gửi luôn được chờ về.
 - `crates/agent/src/pool.rs` — nhiều AI ("làn") dịch song song từ một hàng đợi chung; giới hạn từng làn
   (song song, /phút, token/phút, /ngày, lô tối đa, dự phòng); quá tải → nghỉ ngắn, hết hạn mức → nghỉ/ngừng làn.
 - `crates/agent/src/sys.rs` — đo CPU/RAM; `Gate` giữ mọi tiến trình AI trong `phan_tram` sức máy.
+- `crates/agent/src/local.rs` — AI trên máy (llama.cpp): tài khoản `api` có `khoi_dong` → `Pool::build` tự mở
+  `llama-server` (cửa sổ riêng, `-hf {model}` tự tải; `.gguf` có sẵn → `-m`) và chờ `GET /models` = 200.
 - `crates/agent/src/claude.rs` — `Agent`: gọi Claude / Codex / Gemini CLI, API kiểu OpenAI (qua `curl`, khóa đi
   qua stdin), chương trình bất kỳ (`lenh`); kèm ảnh; đọc token; phân loại lỗi (hết hạn mức / quá tải / thường).
 - `crates/agent/src/scan.rs` — trang scan: ảnh → AI → khối có khung + bản dịch → `PageResult` dựng trang sạch.
 - `crates/agent/src/check.rs` — kiểm số liệu.
 - `docs/HUONG-DAN.md` — hướng dẫn từng bước, nhật ký, token, lộ trình; mục 9: file cài đặt, nhiều AI.
-- `scripts/dich-sach.ps1` (DICH-SACH.bat) — tạo/chép file cài đặt, menu Enter/s/t, gọi `pdf2pdf sach`.
-- `scripts/dang-github.ps1` (DANG-GITHUB.bat) — 1 click: tăng bản vá, commit `vX.Y.Z`, tag, push;
+- `scripts/dich-sach.ps1` (DICH-SACH.bat) — vòng: `pdf2pdf giao-dien` (0 = dịch, 3 = thoát) → `pdf2pdf du-an chay`
+  → menu (r chạy lại, d dựng dở dang, s về màn hình cài đặt, q thoát).
+  Trước đó gọi `scripts/cai-dat.ps1`: máy chưa có AI nào → hỏi cài (Claude + Git / Node + Codex / Gemini / llama.cpp).
+  `.cargo/config.toml`: `crt-static` (máy mới không cần Visual C++ Redistributable).
+- `scripts/dang-github.ps1` (DANG-GITHUB.bat) — 1 click: phiên bản mới = số nguyên lớn nhất đã có + 1 (1, 2, 3…;
+  không dùng 0.0.x), commit "Phiên bản N", tag `vN`, push; `--version` in số chính;
   `.github/workflows/release.yml` dựng zip Windows và đăng Release theo tag.
 
 ## Kiểm tra
 - Mọi thay đổi: `cargo test` (nhanh, không gọi AI).
 - File cài đặt / nhiều AI: `pdf2pdf kiem-tra <thư mục> --khong-goi`; `pdf2pdf sach <thư mục> --thu`.
+  Màn hình cài đặt: test `ui::tests` vẽ bằng `TestBackend`; đặt `PDF2PDF_HOME` = thư mục tạm để không đụng
+  `tai-khoan.toml` thật.
 - Bố cục (`compose`, `layout`, `strip`, `rebuild`, `sweep`, `candidates`): chạy
   `pdf2pdf dich <pdf> --trang <vài trang> --thu` rồi `pdf2pdf xem …` và **xem ảnh** `work/*/xem/*.png`.
   `ODT_DEBUG_PAGE=<n> pdf2pdf dung …` in khung gốc / khung dàn / cỡ chữ / số dòng từng khối.

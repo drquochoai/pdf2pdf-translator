@@ -1,5 +1,6 @@
 //! The machine: CPU threads, memory, CPU load, and the gate that keeps every
-//! AI process we start within a share (default 80 %) of what the machine has.
+//! AI process we start within a share (default 90 %) of the whole machine,
+//! background load included.
 //! The AI runs remotely; locally each call is one CLI process (Claude Code /
 //! Gemini CLI are Node programs, a few hundred MB each), so memory is what
 //! really runs out first. The gate checks the live numbers before each start.
@@ -131,7 +132,31 @@ mod os {
 
 pub use os::memory;
 
-/// Every AI process passes through here before it starts.
+/// CPU busy % (all cores) measured over `ms` milliseconds.
+pub fn cpu_busy(ms: u64) -> Option<f32> {
+    let a = os::cpu_times()?;
+    std::thread::sleep(Duration::from_millis(ms));
+    let b = os::cpu_times()?;
+    Some(busy_between(a, b))
+}
+
+fn busy_between((i0, t0): (u64, u64), (i1, t1): (u64, u64)) -> f32 {
+    let dt = t1.saturating_sub(t0).max(1);
+    (100.0 * (1.0 - i1.saturating_sub(i0) as f32 / dt as f32)).clamp(0.0, 100.0)
+}
+
+/// What is left for us when the whole machine (background + us) may use at
+/// most `pct` %: (CPU % of all cores, RAM MB). Background already at 30 %
+/// with a 90 % limit leaves 60 %.
+pub fn headroom(pct: u32, cpu_now: f32) -> (f32, Option<u64>) {
+    let cpu = (pct as f32 - cpu_now).max(0.0);
+    let ram = memory().map(|m| (m.total_mb * pct as u64 / 100).saturating_sub(m.total_mb - m.avail_mb));
+    (cpu, ram)
+}
+
+/// Every AI process passes through here before it starts. The limit is on
+/// the whole machine: what already runs in the background counts, so with
+/// `pct` = 90 and a background of 30 % we add at most 60 %.
 pub struct Gate {
     pub pct: u32,
     pub max_procs: usize,
@@ -143,12 +168,17 @@ pub struct Gate {
 struct GateState {
     procs: usize,
     last_start: Option<Instant>,
-    /// Memory of processes started in the last seconds: not yet visible in
-    /// the free-memory figure.
+    /// Processes started in the last seconds (time, MB): their memory and CPU
+    /// are not yet visible in the live figures.
     pending: Vec<(Instant, u64)>,
     cpu_prev: Option<(u64, u64)>,
     cpu_at: Instant,
+    /// Conservative CPU busy %: the higher of the last two samples, so one
+    /// quiet moment never opens the gate wide.
     cpu_busy: f32,
+    cpu_last: f32,
+    /// Background load measured when the gate was made (before any AI).
+    base_cpu: f32,
 }
 
 /// Held while one AI process runs.
@@ -166,10 +196,26 @@ impl Drop for Permit<'_> {
 /// and a service never sees a burst of requests in the same instant.
 pub const START_GAP: Duration = Duration::from_millis(400);
 
+/// A fresh process is counted this long before the live figures are trusted.
+const PENDING_FOR: Duration = Duration::from_secs(8);
+/// How often the CPU figure is re-sampled.
+const CPU_EVERY: Duration = Duration::from_millis(500);
+
 impl Gate {
     pub fn new(pct: u32) -> Self {
         let pct = pct.clamp(10, 95);
-        let max_procs = (cores() * pct as usize / 100).max(1);
+        // Background load now, before we start anything.
+        let a = os::cpu_times();
+        std::thread::sleep(Duration::from_millis(300));
+        let b = os::cpu_times();
+        let base_cpu = match (a, b) {
+            (Some(a), Some(b)) => busy_between(a, b),
+            _ => 0.0,
+        };
+        // Cap by the CPU share left after the background (each CLI process
+        // keeps about one thread busy while it starts and streams).
+        let free = (pct as f32 - base_cpu).max(0.0);
+        let max_procs = ((cores() as f32 * free / 100.0) as usize).max(1);
         Gate {
             pct,
             max_procs,
@@ -178,9 +224,11 @@ impl Gate {
                 procs: 0,
                 last_start: None,
                 pending: Vec::new(),
-                cpu_prev: os::cpu_times(),
+                cpu_prev: b,
                 cpu_at: Instant::now(),
-                cpu_busy: 0.0,
+                cpu_busy: base_cpu,
+                cpu_last: base_cpu,
+                base_cpu,
             }),
         }
     }
@@ -190,8 +238,9 @@ impl Gate {
         self.st.lock().map(|s| s.procs).unwrap_or(0)
     }
 
-    /// A permit if one more process of about `est_mb` keeps CPU and memory
-    /// within the share; at least one always runs (never a deadlock).
+    /// A permit if one more process of about `est_mb` keeps the whole machine
+    /// (background + our processes) within `pct` of CPU and memory; at least
+    /// one always runs (never a deadlock).
     pub fn try_start(&self, est_mb: u64) -> Option<Permit<'_>> {
         let mut s = self.st.lock().ok()?;
         let now = Instant::now();
@@ -199,23 +248,28 @@ impl Gate {
             return None;
         }
         if s.procs > 0 {
-            s.pending.retain(|(t, _)| now - *t < Duration::from_secs(6));
-            let pending: u64 = s.pending.iter().map(|p| p.1).sum();
+            s.pending.retain(|(t, _)| now - *t < PENDING_FOR);
+            let pending_mb: u64 = s.pending.iter().map(|p| p.1).sum();
             if let Some(m) = memory() {
                 let used = m.total_mb.saturating_sub(m.avail_mb);
-                if used + pending + est_mb > m.total_mb * self.pct as u64 / 100 {
+                if used + pending_mb + est_mb > m.total_mb * self.pct as u64 / 100 {
                     return None;
                 }
             }
-            if now - s.cpu_at > Duration::from_secs(1) {
-                if let (Some((i1, t1)), Some((i0, t0))) = (os::cpu_times(), s.cpu_prev) {
-                    let dt = t1.saturating_sub(t0).max(1);
-                    s.cpu_busy = 100.0 * (1.0 - i1.saturating_sub(i0) as f32 / dt as f32);
-                    s.cpu_prev = Some((i1, t1));
+            if now - s.cpu_at >= CPU_EVERY {
+                if let (Some(b), Some(a)) = (os::cpu_times(), s.cpu_prev) {
+                    let v = busy_between(a, b);
+                    s.cpu_busy = v.max(s.cpu_last);
+                    s.cpu_last = v;
+                    s.cpu_prev = Some(b);
                 }
                 s.cpu_at = now;
             }
-            if s.cpu_busy > self.pct as f32 {
+            // Recent starts (and this one) are not in the sample yet: count
+            // about one thread each.
+            let per = 100.0 / cores() as f32;
+            let coming = per * (s.pending.len() + 1) as f32;
+            if s.cpu_busy + coming > self.pct as f32 {
                 return None;
             }
         }
@@ -225,19 +279,22 @@ impl Gate {
         Some(Permit(self))
     }
 
-    /// One line for the user.
+    /// One line for the user: background load and the share left for us.
     pub fn describe(&self) -> String {
+        let base = self.st.lock().map(|s| s.base_cpu).unwrap_or(0.0);
+        let (cpu_free, ram_free) = headroom(self.pct, base);
         let mem = match memory() {
             Some(m) => format!(
-                "RAM {:.1} GB (đang trống {:.1} GB) → dùng tối đa {:.1} GB",
+                "RAM {:.1} GB, nền đang dùng {:.1} GB",
                 m.total_mb as f64 / 1024.0,
-                m.avail_mb as f64 / 1024.0,
-                m.total_mb as f64 * self.pct as f64 / 100.0 / 1024.0
+                (m.total_mb - m.avail_mb) as f64 / 1024.0
             ),
             None => "RAM: không đọc được".into(),
         };
+        let ram_free = ram_free.map(|r| format!(", RAM {:.1} GB", r as f64 / 1024.0)).unwrap_or_default();
         format!(
-            "Máy: {} luồng CPU, {mem}. Giới hạn {}% → tối đa {} tiến trình AI cùng lúc.",
+            "Máy: {} luồng CPU (nền đang dùng {base:.0}%), {mem}. Cả máy tối đa {}% → phần cho dịch: \
+             CPU {cpu_free:.0}%{ram_free}; tối đa {} tiến trình AI cùng lúc.",
             cores(),
             self.pct,
             self.max_procs
@@ -259,12 +316,19 @@ mod tests {
 
     #[test]
     fn gate_always_lets_one_through_and_counts() {
-        let g = Gate::new(80);
+        let g = Gate::new(90);
         let p = g.try_start(u64::MAX / 4).expect("first start always allowed");
         assert_eq!(g.running(), 1);
         // Second start right away: inside the start gap.
         assert!(g.try_start(1).is_none());
         drop(p);
         assert_eq!(g.running(), 0);
+    }
+
+    #[test]
+    fn headroom_subtracts_the_background() {
+        assert_eq!(headroom(90, 30.0).0, 60.0);
+        assert_eq!(headroom(50, 70.0).0, 0.0);
+        assert_eq!(busy_between((0, 0), (25, 100)), 75.0);
     }
 }

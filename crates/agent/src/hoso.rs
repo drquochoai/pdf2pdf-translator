@@ -30,7 +30,7 @@ pub fn load_or_build(bytes: &[u8], dir: &Path, doc: &str, total: usize) -> Resul
     {
         return Ok((p, false));
     }
-    eprintln!("Lập hồ sơ sách (kiểu chữ, tiêu đề, cột)…");
+    crate::say!("Lập hồ sơ sách (kiểu chữ, tiêu đề, cột)…");
     let marks = outline::read(bytes);
     let mut by_page: HashMap<usize, Vec<(String, u8)>> = HashMap::new();
     for m in &marks {
@@ -159,7 +159,7 @@ pub fn ai_check(p: &mut Profile, bytes: Arc<Vec<u8>>, dir: &Path, pool: &Pool, n
         p.ai = Some(AiCheck { ok: true, notes: "không có kiểu chữ nào cần hỏi".into(), ..Default::default() });
         return;
     }
-    eprintln!("AI xem {} trang mẫu để kiểm hồ sơ sách: {pages:?}…", pages.len());
+    crate::say!("AI xem {} trang mẫu để kiểm hồ sơ sách: {pages:?}…", pages.len());
     let pngs = match scan::render_pngs(bytes, &pages, &dir.join("ho-so-anh")) {
         Ok(v) => v,
         Err(e) => {

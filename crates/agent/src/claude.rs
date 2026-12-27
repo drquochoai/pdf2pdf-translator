@@ -153,6 +153,10 @@ pub fn find_exe(ai: Ai, given: Option<&Path>) -> Result<PathBuf> {
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        // Claude's own installer (claude.ai/install.ps1).
+        dirs.push(PathBuf::from(home).join(".local/bin"));
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         // The Codex desktop installer puts the CLI here without touching PATH.
         dirs.push(PathBuf::from(local).join("Programs/OpenAI/Codex/bin"));
@@ -695,6 +699,12 @@ fn is_quota(m: &str) -> bool {
     ]
     .iter()
     .any(|k| m.contains(k))
+}
+
+/// Not logged in / bad key: waiting for a reset does not help.
+pub fn is_login_problem(m: &str) -> bool {
+    let m = m.to_lowercase();
+    ["not logged in", "please run /login", "codex login", "invalid api key", "unauthorized", "authentication"].iter().any(|k| m.contains(k))
 }
 
 /// A per-minute rate limit / overload (short wait), not a plan quota.
