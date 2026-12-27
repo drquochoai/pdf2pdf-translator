@@ -8,7 +8,7 @@ mọi việc khác chạy bằng Rust trên máy.
 PDF gốc ──► [tach] Rust đọc lớp chữ: mỗi khối có id + khung + cỡ chữ + số dòng  ──► nguon.json
                 │
                 ▼
-          [dich] gom nhiều trang thành lô ~9.000 ký tự, gửi dạng gọn:
+          [dich] gom nhiều trang thành lô ~8.000 ký tự, gửi dạng gọn:
                  "[58.3|612] healing. Less favorable…"
                  claude -p (1 lượt, không tool, không suy nghĩ)  ──► JSON {"58.3": "lành vết…"}
                 │  Rust kiểm: đủ id? số liệu khớp? → gửi lại phần thiếu/sai
@@ -109,8 +109,7 @@ pdf2pdf dich "sach.pdf"
 - Dịch xong in **THỐNG KÊ LẦN CHẠY**: thời gian (giờ phút giây), trang, đoạn (mới / đã có / còn thiếu), ký tự,
   lần gọi AI, token vào/ra/cache, USD quy đổi, tốc độ, từng AI. Lệnh `sach` còn ghi `da-dich/thong-ke.json`.
 - DICH-SACH.bat sau khi dịch có menu: mở thư mục kết quả · `r` chạy lại phần thiếu · `d` dựng bản dở dang ·
-  `n` mở nhật ký · `f` chọn file khác theo số · `a` cả thư mục · `k` thư mục/file khác · `x` xem thống kê ·
-  `s` sửa cài đặt · `q` thoát.
+  `n` mở nhật ký · `s` về màn hình cài đặt (sách / dự án khác) · `x` xem thống kê · `h` hạn mức · `q` thoát.
 - `--song-song 2` (mặc định): số lần gọi cùng lúc. Gói Pro nên để 1–2; Max có thể 3–4.
 - `--lo 9000`: ký tự mỗi lần gọi. Lớn hơn = ít lần gọi (ít token khung) nhưng mỗi lần lâu hơn.
 
@@ -289,7 +288,7 @@ Cách làm:
 - **Tắt suy nghĩ** (`CLAUDE_CODE_DISABLE_THINKING=1`, `--effort low`, `alwaysThinkingEnabled:false`):
   dịch không cần suy luận ẩn; giảm ~65 % token ra.
 - **Định dạng gọn**: `[58.3|612] chữ` thay cho JSON có khung, cỡ chữ… Chỉ id + loại + số ký tự.
-- **Lô lớn** (~9.000 ký tự ≈ 3–4 trang) → phần khung cố định chỉ vài phần trăm.
+- **Lô lớn** (~8.000 ký tự ≈ 2–3 trang) → phần khung cố định chỉ vài phần trăm.
 - **Không tool, không MCP, không CLAUDE.md, không ngày giờ** trong prompt (ngày đổi mỗi ngày sẽ phá cache).
 
 Ước tính cả cuốn 268 trang: ~46 lần gọi, ~260k token ra; 2 song song ≈ 10–15 phút.
@@ -336,6 +335,8 @@ Thiết kế:
 ---
 
 ## 9. File cài đặt và chạy nhiều AI song song
+
+> Tra nhanh (báo lỗi gì → làm gì, mọi cài đặt, máy tự xử lý ra sao): [SO-TAY-TRA-CUU.md](SO-TAY-TRA-CUU.md).
 
 ### 9.0 Màn hình cài đặt (`pdf2pdf giao-dien <thư mục>`)
 
@@ -436,15 +437,16 @@ lô 1..N  ──►  ├─ codex  × 4 ─┤  ──► ban-dich.json (mỗi i
 - Mỗi AI có giới hạn riêng: `song_song`, `moi_phut`, `token_moi_phut`, `moi_ngay` (nhớ qua các lần chạy trong
   `work/han-muc-ngay.json`), `lo_toi_da` (lô to hơn được cắt, phần còn lại trả về hàng đợi).
 - **Quá tải / gọi nhanh quá** (HTTP 429, "rate limit", "overloaded"): AI đó nghỉ 20 s, 40 s, 80 s… (tối đa 5 phút),
-  lô trả về hàng đợi cho AI khác. 6 lần liên tiếp → ngừng AI đó.
+  lô trả về hàng đợi cho AI khác. Lần thứ 7 liên tiếp → ngừng AI đó.
 - **Hết hạn mức** (usage limit, quota): `[dich] cho_han_muc = true` (mặc định) → AI đó **chờ tới giờ hạn mức hồi**
   rồi dịch tiếp, không ngừng. Giờ hồi: Claude hỏi thẳng hạn mức tài khoản (5 giờ / tuần, cùng số liệu `/usage`);
   Codex hỏi qua `codex app-server` (không được thì đọc nhật ký phiên Codex); còn lại đọc câu báo lỗi ("try again in 2h", "resets 3am",
   mốc giờ unix…); không rõ → thử lại sau `nghi_giay` giây (nếu > 0) hoặc `kiem_lai_phut` (mặc định 30) phút.
   `moi_ngay` hết → chờ sang ngày mới. Chưa đăng nhập / sai khóa → ngừng AI đó (chờ cũng vô ích).
-  `cho_han_muc = false` → kiểu cũ: `nghi_giay = 0` ngừng AI đó; `nghi_giay = 60` nghỉ 60, 120, 240 s, 3 lần thì ngừng.
+  `cho_han_muc = false` → kiểu cũ: `nghi_giay = 0` ngừng AI đó; `nghi_giay = 60` nghỉ 60, 120, 240 s, lần thứ 4 thì ngừng.
 - `pdf2pdf han-muc` (phím `h` ở màn hình cài đặt / menu): in % đã dùng và giờ hồi của mọi tài khoản Claude / Codex.
-- **Lỗi thường** 4 lần liên tiếp (sai model, chương trình hỏng) → ngừng AI đó, lô sang AI khác.
+- **Lỗi thường** 4 lần liên tiếp (mạng rớt, sai model, chương trình hỏng) → AI đó nghỉ 1, 2, 4, 8, 16 phút, lô sang
+  AI khác; sau 5 lần nghỉ mà lỗi thêm 4 lần → ngừng AI đó.
 - `du_phong = true`: AI chỉ làm khi mọi AI chính đều đang nghỉ/ngừng — hợp với API miễn phí ít hạn mức.
 - Chỉ dừng khi **mọi** AI đều ngừng; phần đã dịch luôn được lưu, chạy lại là làm tiếp.
 - Trang scan chỉ gửi cho AI có `doc_scan = true` (cần model đọc được ảnh). Lượt viết gọn cũng chia cho mọi AI.

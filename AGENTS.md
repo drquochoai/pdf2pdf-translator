@@ -76,6 +76,8 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 - `crates/agent/src/scan.rs` — trang scan: ảnh → AI → khối có khung + bản dịch → `PageResult` dựng trang sạch.
 - `crates/agent/src/check.rs` — kiểm số liệu.
 - `docs/HUONG-DAN.md` — hướng dẫn từng bước, nhật ký, token, lộ trình; mục 9: file cài đặt, nhiều AI.
+- `docs/SO-TAY-TRA-CUU.md` — sổ tay tra cứu cho người dùng: báo gì → làm gì, mọi cài đặt + mặc định, cách máy tự xử lý.
+  Đổi mặc định, giới hạn, thời gian nghỉ, số lần thử lại, phím hay câu báo → sửa file này cùng lúc.
 - `scripts/dich-sach.ps1` (DICH-SACH.bat) — vòng: `pdf2pdf giao-dien` (0 = dịch, 3 = thoát) → `pdf2pdf du-an chay`
   → menu (r chạy lại, d dựng dở dang, s về màn hình cài đặt, q thoát).
   Trước đó gọi `scripts/cai-dat.ps1`: máy chưa có AI nào → hỏi cài (Claude + Git / Node + Codex / Gemini / llama.cpp).

@@ -1,5 +1,7 @@
 # Dịch sách PDF — 5 bước
 
+> **Đang gặp báo lỗi, hay muốn biết một cài đặt để làm gì?** Mở [Sổ tay tra cứu](docs/SO-TAY-TRA-CUU.md).
+
 Không cần gõ lệnh. Chỉ cần **chép file PDF vào một thư mục** và **bấm đúp một file**.
 
 ---
@@ -83,7 +85,7 @@ Tắt máy, cúp điện, hay đóng cửa sổ khi đang chờ hạn mức đ�
 
 Máy chỉ dịch tiếp phần còn thiếu, không dịch lại phần đã xong, không tốn thêm.
 
-Muốn dịch file khác hoặc trang khác: gõ `s`, sửa dòng `tep = [...]` hoặc `trang = "..."` ở đầu file cài đặt.
+Muốn dịch file khác hoặc trang khác: gõ `s` để về màn hình cài đặt, chọn sách ở tab 3 hoặc sửa *Trang cần dịch* ở tab 2.
 
 ---
 
@@ -174,7 +176,7 @@ Bạn có 2 cách:
 
 <br>
 
-Gõ `s` để mở file cài đặt, sửa dòng `trang`:
+Gõ `s` để về màn hình cài đặt, tab 2, điền *Trang cần dịch*. Trong file cài đặt, đó là dòng `trang`:
 
 ```toml
 trang = "10-15,20"
@@ -195,12 +197,13 @@ Những trang đã thử thì không phải dịch lại.
 
 <br>
 
-Ở menu sau khi dịch:
+Ở menu sau khi dịch, gõ `s` để về màn hình cài đặt, rồi:
 
-- `f`: hiện danh sách PDF trong thư mục, gõ số file cần dịch (`3`, hoặc nhiều file: `1,3,5`).
-- `a`: dịch tất cả file trong thư mục. File nào xong rồi thì chỉ dựng lại, không tốn token.
-- `k`: dán đường dẫn (hoặc kéo thả) **thư mục khác** hoặc **một file PDF khác**. Máy chuyển sang dự án đó,
-  dùng file cài đặt riêng của thư mục đó.
+- **file khác**: tab 3, đánh dấu file cần dịch (bỏ hết dấu = mọi file; file xong rồi không tốn token);
+- **dự án khác**: tab 0, bấm tên dự án;
+- **thư mục / PDF mới**: tab 0, kéo thả vào cửa sổ.
+
+Bấm **F5** để dịch.
 </details>
 
 <details>
@@ -232,8 +235,8 @@ ghi sai mã đoạn). Máy chỉ lấy khi chắc chắn chúng khớp đúng đ
 
 <br>
 
-- **Dịch thêm trang**: gõ `s`, sửa `trang = "..."`. Trang cũ vẫn giữ.
-- **File cài đặt báo lỗi**: máy nói rõ dòng nào sai (ví dụ gõ nhầm tên). Gõ `s`, sửa đúng dòng đó.
-- **Cửa sổ báo chữ đỏ, chưa đăng nhập**: làm lại Bước 1, mục 4.
+- **Dịch thêm trang**: gõ `s`, tab 2, sửa *Trang cần dịch*. Trang cũ vẫn giữ.
+- **File cài đặt báo lỗi**: máy nói rõ dòng nào sai (ví dụ gõ nhầm tên). Mở file đó (tab 4), sửa đúng dòng.
+- **Cửa sổ báo chữ đỏ, chưa đăng nhập**: làm lại Bước 1, mục 3.
 - **Muốn xem chi tiết hơn**: hướng dẫn đầy đủ ở [docs/HUONG-DAN.md](docs/HUONG-DAN.md).
 </details>

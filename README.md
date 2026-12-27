@@ -79,6 +79,7 @@ cd pdf2pdf-translator
 Rồi làm từ **Bước 2** ở trên. Lần đầu bấm `DICH-SACH.bat`, máy tự dựng chương trình (mất vài phút).
 
 Dùng dòng lệnh: `target\release\pdf2pdf.exe --help`.
+**Sổ tay tra cứu** (báo lỗi gì → làm gì, mọi cài đặt, máy tự xử lý ra sao): [docs/SO-TAY-TRA-CUU.md](docs/SO-TAY-TRA-CUU.md).
 Hướng dẫn đầy đủ: [docs/HUONG-DAN.md](docs/HUONG-DAN.md) · hướng dẫn nhanh: [HUONG-DAN-NHANH.md](HUONG-DAN-NHANH.md).
 Câu hỏi thường gặp (menu sau khi dịch, thống kê, dịch nốt sách còn sót chữ, thử vài trang, để máy chạy qua đêm…):
 [HUONG-DAN-NHANH.md → Câu hỏi thường gặp](HUONG-DAN-NHANH.md#câu-hỏi-thường-gặp--bấm-vào-câu-hỏi-để-mở).

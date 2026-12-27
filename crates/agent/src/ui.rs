@@ -815,6 +815,7 @@ impl App {
             ("Bảng tài khoản AI (tai-khoan.toml)", How::Text, self.reg_path.clone()),
             ("Khóa API (khoa-api.env)", How::Text, home.join(config::KEYS_FILE)),
             ("Thống kê lần chạy vừa rồi", How::Text, out.join("thong-ke.json")),
+            ("Sổ tay tra cứu (báo lỗi, cài đặt, phím)", How::Text, home.join("docs").join("SO-TAY-TRA-CUU.md")),
             ("Hướng dẫn nhanh", How::Text, home.join("HUONG-DAN-NHANH.md")),
             ("Hướng dẫn đầy đủ", How::Text, home.join("docs").join("HUONG-DAN.md")),
             ("Xem hạn mức Claude / Codex (còn bao nhiêu, mấy giờ hồi)", How::Usage, PathBuf::new()),

@@ -1146,6 +1146,9 @@ mod tests {
     fn pool(lanes: Vec<Lane>) -> Pool {
         let mut gate = Gate::new(90);
         gate.max_procs = 16;
+        // Not this machine's live load: on a busy CI runner the gate let one
+        // call through at a time and some lanes never got a turn.
+        gate.pct = 100_000;
         gate.gap = Duration::ZERO;
         let daily = Daily { path: std::env::temp_dir().join("pdf2pdf-test-daily.json"), date: String::new(), counts: Default::default() };
         Pool::of(lanes, gate, Duration::ZERO, daily)
@@ -1237,7 +1240,8 @@ mod tests {
             Step::Ok(vec![])
         });
         let by = by.into_inner().unwrap();
-        assert!(ok && by["b"] > 2 * by["a"], "{by:?}");
+        let n = |k: &str| by.get(k).copied().unwrap_or(0);
+        assert!(ok && n("a") > 0 && n("b") > 2 * n("a"), "{by:?}");
         // Two lanes of one login share what is left of it.
         let p = pool(vec![lane("a", 4, false), lane("b", 4, false), lane("c", 4, false)]);
         let ls: Vec<Arc<Lane>> = [("a", "x"), ("b", "x"), ("c", "y")]
