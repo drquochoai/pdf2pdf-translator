@@ -49,6 +49,7 @@ enum Fid {
     SongNgu,
     PhanTram,
     GianCach,
+    SachCungLuc,
     Lo,
     LoTuDong,
     GioiHan,
@@ -94,7 +95,7 @@ const BOOK_FIELDS: [Fid; 9] =
 const FILTER_FIELDS: [Fid; 2] = [Fid::Loc, Fid::SapXep];
 const PROJ_FIELDS: [Fid; 2] = [Fid::DuAnMoi, Fid::TenDuAn];
 const LIMIT_FIELDS: [Fid; 2] = [Fid::ToiDaTrang, Fid::ToiDaMb];
-const MACHINE_FIELDS: [Fid; 2] = [Fid::PhanTram, Fid::GianCach];
+const MACHINE_FIELDS: [Fid; 3] = [Fid::PhanTram, Fid::GianCach, Fid::SachCungLuc];
 const RUN_FIELDS: [Fid; 10] = [
     Fid::Lo,
     Fid::LoTuDong,
@@ -133,6 +134,7 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         SongNgu => ("Song ngữ", Bool, "Thêm trang gốc trước mỗi trang dịch trong PDF kết quả."),
         PhanTram => ("Dùng tối đa % máy", num(10, 95, 5, ""), "Tính cả máy, gồm chương trình chạy nền: nền 30%, đặt 90 → dịch dùng thêm tối đa 60%. Muốn vừa dịch vừa làm việc khác: 60–70."),
         GianCach => ("Giãn cách khởi động (ms)", num(0, 60000, 500, "không giãn"), "Khoảng cách giữa hai lần mở thêm AI lúc mới chạy (tránh dồn yêu cầu)."),
+        SachCungLuc => ("Dịch gối đầu (số sách)", num(1, 8, 1, "1"), "AI rảnh (đang dựng PDF, chờ lượt cuối) thì dịch luôn sách sau, nếu máy còn sức. 1 = từng cuốn một."),
         Lo => ("Cỡ lô (ký tự)", num(500, 100000, 1000, ""), "Số ký tự chữ gốc mỗi lần gọi AI (mặc định 8000 ≈ 2–3 trang). Lớn = ít lần gọi, tiết kiệm."),
         LoTuDong => ("Tự chia lô nhỏ", Bool, "Sách ít trang: tự chia lô nhỏ hơn để mọi AI cùng có việc (nhanh hơn)."),
         GioiHan => ("Mỗi lần gọi tối đa (giây)", num(30, 7200, 60, ""), "Một lần gọi quá số giây này thì bỏ và gửi lại."),
@@ -379,6 +381,7 @@ struct App {
 pub fn run(project: crate::duan::Project) -> Result<Outcome> {
     let mut app = App::open_project(project)?;
     app.first_run_check();
+    crate::sys::own_console();
     let mut term = ratatui::try_init().context("không mở được màn hình cài đặt")?;
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let r = app.main_loop(&mut term);
@@ -1398,6 +1401,7 @@ impl App {
             SongNgu => B(s.song_ngu),
             PhanTram => N(m.phan_tram as i64),
             GianCach => N(m.gian_cach_khoi_dong_ms as i64),
+            SachCungLuc => N(m.sach_cung_luc as i64),
             Lo => N(d.lo as i64),
             LoTuDong => B(d.lo_tu_dong),
             GioiHan => N(d.gioi_han_giay as i64),
@@ -1505,6 +1509,7 @@ impl App {
             SongNgu => self.put("sach", "song_ngu", b.into()),
             PhanTram => self.put("may", "phan_tram", n.into()),
             GianCach => self.put("may", "gian_cach_khoi_dong_ms", n.into()),
+            SachCungLuc => self.put("may", "sach_cung_luc", n.into()),
             Lo => self.put("dich", "lo", n.into()),
             LoTuDong => self.put("dich", "lo_tu_dong", b.into()),
             GioiHan => self.put("dich", "gioi_han_giay", n.into()),

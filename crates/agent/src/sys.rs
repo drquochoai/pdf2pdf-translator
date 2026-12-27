@@ -109,6 +109,38 @@ mod os {
     }
 }
 
+/// Draw and read on this program's own console window even when its standard
+/// handles are pipes. The settings screen opened from a run (`C`) inherits
+/// the run's stdout, a pipe (`… | Out-Host` in dich-sach.ps1): the screen went
+/// into that pipe and the new window stayed blank.
+#[cfg(windows)]
+pub fn own_console() {
+    use std::io::IsTerminal;
+    use std::os::windows::io::IntoRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    let open = |name: &str| std::fs::OpenOptions::new().read(true).write(true).open(name).ok();
+    let put = |which: i32, name: &str| {
+        if let Some(f) = open(name) {
+            // SAFETY: a valid console handle, never closed (kept by the process).
+            unsafe { SetStdHandle(which as u32, f.into_raw_handle().cast()) };
+        }
+    };
+    if !std::io::stdin().is_terminal() {
+        put(-10, "CONIN$");
+    }
+    if !std::io::stdout().is_terminal() {
+        put(-11, "CONOUT$");
+    }
+    if !std::io::stderr().is_terminal() {
+        put(-12, "CONOUT$");
+    }
+}
+#[cfg(not(windows))]
+pub fn own_console() {}
+
 #[cfg(not(windows))]
 mod os {
     pub fn memory() -> Option<super::Mem> {
@@ -212,10 +244,12 @@ impl Gate {
             (Some(a), Some(b)) => busy_between(a, b),
             _ => 0.0,
         };
-        // Cap by the CPU share left after the background (each CLI process
-        // keeps about one thread busy while it starts and streams).
-        let free = (pct as f32 - base_cpu).max(0.0);
-        let max_procs = ((cores() as f32 * free / 100.0) as usize).max(1);
+        // Cap by the CPU share (each CLI process keeps about one thread busy
+        // while it starts and streams).
+        // The background of this instant is not subtracted: a build running when
+        // the run started used to hold it down for hours. `try_start` looks
+        // at the live figures before every start anyway.
+        let max_procs = ((cores() as f32 * pct as f32 / 100.0) as usize).max(1);
         Gate {
             pct,
             max_procs,
@@ -277,6 +311,14 @@ impl Gate {
         s.last_start = Some(now);
         s.pending.push((now, est_mb));
         Some(Permit(self))
+    }
+
+    /// Room for another book besides the ones running (reading and building a
+    /// PDF: a CPU thread or more, up to about 2 GB). Takes 300 ms.
+    pub fn room(&self) -> bool {
+        const BOOK_MB: u64 = 2000;
+        let (cpu, ram) = headroom(self.pct, cpu_busy(300).unwrap_or(0.0));
+        cpu >= (200.0 / cores() as f32).min(25.0) && ram.is_none_or(|mb| mb >= BOOK_MB)
     }
 
     /// One line for the user: background load and the share left for us.

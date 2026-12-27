@@ -11,6 +11,7 @@
 //!   minutes", "resets 3am", "retry in 41s");
 //! - none of these: the caller probes again later.
 
+use crate::claude;
 use crate::config::{self, AiCfg};
 use chrono::{DateTime, Duration as Cd, Local, NaiveTime, TimeZone};
 use serde_json::Value;
@@ -30,11 +31,15 @@ pub struct Window {
 pub struct Source {
     pub kind: String,
     pub login: Option<PathBuf>,
+    /// The CLI itself (Codex is asked through it).
+    pub exe: Option<PathBuf>,
 }
 
 impl Source {
     pub fn of(a: &AiCfg) -> Source {
-        Source { kind: a.loai.clone(), login: config::login_folder(a) }
+        let given = (!a.chuong_trinh.trim().is_empty()).then(|| PathBuf::from(a.chuong_trinh.trim()));
+        let exe = (a.loai == "codex").then(|| claude::find_exe(claude::Ai::Codex, given.as_deref()).ok()).flatten();
+        Source { kind: a.loai.clone(), login: config::login_folder(a), exe }
     }
 }
 
@@ -43,9 +48,77 @@ pub fn windows(src: &Source) -> Option<(Vec<Window>, String)> {
     let dir = src.login.as_deref()?;
     match src.kind.as_str() {
         "claude" => claude_usage(dir).map(|w| (w, "Claude /usage".to_string())),
-        "codex" => codex_usage(dir),
+        "codex" => src
+            .exe
+            .as_deref()
+            .and_then(|exe| codex_live(exe, dir))
+            .map(|w| (w, "Codex".to_string()))
+            .or_else(|| codex_usage(dir)),
         _ => None,
     }
+}
+
+/// How much of the plan is left (%), the tightest window. Windows of another
+/// model family (`model` = the lane's) do not count; one already reset is full.
+pub fn left(windows: &[Window], model: &str) -> Option<f64> {
+    let (now, model) = (Local::now(), model.to_lowercase());
+    windows
+        .iter()
+        .filter(|w| {
+            let n = w.name.to_lowercase();
+            ["opus", "sonnet", "haiku", "fable"].iter().all(|m| !n.contains(m) || model.contains(m))
+        })
+        .map(|w| if w.resets.is_some_and(|t| t <= now) { 100.0 } else { (100.0 - w.percent).clamp(0.0, 100.0) })
+        .min_by(f64::total_cmp)
+}
+
+/// Codex tells its limits through `codex app-server` (what its own `/status`
+/// shows; no AI call, no token used). Our calls leave no session log
+/// (`--ephemeral`), so the logs below only know older sessions.
+fn codex_live(exe: &Path, home: &Path) -> Option<Vec<Window>> {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(exe);
+    cmd.arg("app-server").env("CODEX_HOME", home).current_dir(std::env::temp_dir());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for l in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut talk = || -> Option<Value> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let hello = serde_json::json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "pdf2pdf", "version": env!("CARGO_PKG_VERSION")}}});
+        writeln!(stdin, "{hello}").ok()?;
+        loop {
+            let v = rx.recv_timeout(end.checked_duration_since(std::time::Instant::now())?).ok()?;
+            match v["id"].as_u64() {
+                Some(1) => {
+                    writeln!(stdin, "{}", serde_json::json!({"method": "initialized"})).ok()?;
+                    writeln!(stdin, "{}", serde_json::json!({"id": 2, "method": "account/rateLimits/read"})).ok()?;
+                }
+                Some(2) => return Some(v["result"]["rateLimits"].clone()),
+                _ => {}
+            }
+        }
+    };
+    let v = talk();
+    let _ = child.kill();
+    let _ = child.wait();
+    Some(codex_windows(&v?)).filter(|w| !w.is_empty())
 }
 
 /// When the lane can work again after `msg` (a plan-limit error), and why.
@@ -145,8 +218,8 @@ pub(crate) fn codex_windows(v: &Value) -> Vec<Window> {
     let mut out = Vec::new();
     for k in ["primary", "secondary"] {
         let w = &v[k];
-        let Some(p) = w["used_percent"].as_f64() else { continue };
-        let mins = w["window_minutes"].as_u64().unwrap_or(0);
+        let Some(p) = w["used_percent"].as_f64().or_else(|| w["usedPercent"].as_f64()) else { continue };
+        let mins = w["window_minutes"].as_u64().or_else(|| w["windowDurationMins"].as_u64()).unwrap_or(0);
         let name = match mins {
             0 => k.to_string(),
             300 => "5 giờ".into(),
@@ -154,7 +227,7 @@ pub(crate) fn codex_windows(v: &Value) -> Vec<Window> {
             m if m % 1440 == 0 => format!("{} ngày", m / 1440),
             m => format!("{} giờ", m / 60),
         };
-        let resets = rfc3339(&w["resets_at"]).or_else(|| w["resets_in_seconds"].as_i64().map(|s| Local::now() + Cd::seconds(s)));
+        let resets = rfc3339(&w["resets_at"]).or_else(|| rfc3339(&w["resetsAt"])).or_else(|| w["resets_in_seconds"].as_i64().map(|s| Local::now() + Cd::seconds(s)));
         out.push(Window { name, percent: p, resets });
     }
     out
@@ -341,5 +414,18 @@ mod tests {
         let w = codex_windows(&v);
         assert_eq!((w[0].name.as_str(), w[1].name.as_str()), ("5 giờ", "tuần"));
         assert_eq!(w[1].resets.unwrap().timestamp(), 1798330199);
+        // The app-server's spelling.
+        let v: Value = serde_json::from_str(r#"{"primary":{"usedPercent":3,"windowDurationMins":300,"resetsAt":4102444800},"secondary":{"usedPercent":60,"windowDurationMins":10080,"resetsAt":4102444800}}"#).unwrap();
+        assert_eq!(left(&codex_windows(&v), "codex"), Some(40.0));
+    }
+
+    #[test]
+    fn what_is_left_is_the_tightest_window_that_counts() {
+        let w = |name: &str, percent: f64, mins: i64| Window { name: name.into(), percent, resets: Some(Local::now() + Cd::minutes(mins)) };
+        let all = [w("5 giờ", 20.0, 60), w("tuần", 70.0, 900), w("tuần (Opus)", 100.0, 900)];
+        assert_eq!(left(&all, "claude-haiku-5-5"), Some(30.0));
+        assert_eq!(left(&all, "claude-opus-5-6"), Some(0.0));
+        assert_eq!(left(&[w("5 giờ", 90.0, -5)], "m"), Some(100.0));
+        assert_eq!(left(&[], "m"), None);
     }
 }

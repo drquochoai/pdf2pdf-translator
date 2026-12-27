@@ -8,13 +8,16 @@
 //!   the run, `skip` leaves the current book. In every case the calls
 //!   already out come back and are saved first (`pool::run` checks `halt` /
 //!   `paused` before taking a job, never in the middle of one).
+//! - Several books may be open at once (the next one is translated while this
+//!   one is built): each has its own `Ctx` (progress, skip, AI totals), known
+//!   to its threads through `enter` / `ctx`.
 //! - The settings files are watched: a change made in the settings screen
 //!   (another window, `C` on the run screen) reaches the running lanes in
 //!   seconds (`Pool::apply`); book settings and the book list are read again
 //!   before each book.
 
 use crate::config::{self, Config};
-use crate::pool::{LaneRow, Pool};
+use crate::pool::{LaneRow, Pool, Totals};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::{cursor, execute, queue, style, terminal};
 use ratatui::layout::{Constraint, Layout};
@@ -22,10 +25,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Gauge, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
-use std::collections::{HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -70,21 +74,76 @@ struct Phase {
 #[derive(Default)]
 struct State {
     books: Vec<BookRow>,
-    current: Option<String>,
-    phase: Phase,
+    /// Books being worked on, the one started first at the front.
+    running: Vec<Arc<Ctx>>,
     logs: VecDeque<(String, String)>,
     /// Every message of the run, printed again after the screen closes.
     all_logs: Vec<String>,
     skipped: HashSet<String>,
     pool: Option<Arc<Pool>>,
-    /// The book settings as last read by the watcher (`None` outside `sach`).
-    cfg: Option<Config>,
+    /// The settings of each project as last read by its watcher.
+    cfgs: HashMap<PathBuf, Config>,
+}
+
+/// One book being worked on.
+#[derive(Default)]
+pub struct Ctx {
+    pub name: String,
+    /// Started earlier = smaller = served first by the AIs.
+    pub seq: u64,
+    cfg_path: PathBuf,
+    /// Asked to be left on the run screen.
+    skip: AtomicBool,
+    /// Its text is read: from here on it only needs AI calls and the build.
+    read: AtomicBool,
+    phase: Mutex<Phase>,
+    totals: Mutex<Totals>,
+}
+
+impl Ctx {
+    pub fn new(name: &str, cfg_path: &Path) -> Arc<Ctx> {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Ctx { name: name.to_string(), seq: SEQ.fetch_add(1, Relaxed), cfg_path: cfg_path.to_path_buf(), ..Default::default() })
+    }
+    pub fn leaving(&self) -> bool {
+        self.skip.load(Relaxed)
+    }
+    pub fn is_read(&self) -> bool {
+        self.read.load(Relaxed)
+    }
+    pub fn set_read(&self) {
+        self.read.store(true, Relaxed);
+    }
+    pub fn add(&self, t: &Totals) {
+        self.totals.lock().unwrap_or_else(|e| e.into_inner()).add(t);
+    }
+    /// What the AIs did for this book.
+    pub fn totals(&self) -> Totals {
+        *self.totals.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Work outside a run of books (`dich`, tests).
+static NO_BOOK: LazyLock<Arc<Ctx>> = LazyLock::new(Default::default);
+thread_local! {
+    static CTX: RefCell<Arc<Ctx>> = RefCell::new(NO_BOOK.clone());
+}
+
+/// The book this thread works for.
+pub fn ctx() -> Arc<Ctx> {
+    CTX.with(|c| c.borrow().clone())
+}
+/// This thread works for `c` from now on.
+pub fn enter(c: Arc<Ctx>) {
+    CTX.with(|x| *x.borrow_mut() = c);
 }
 
 static ST: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 static PAUSE: AtomicBool = AtomicBool::new(false);
 static DRAIN: AtomicBool = AtomicBool::new(false);
-static SKIP_NOW: AtomicBool = AtomicBool::new(false);
 static SCREEN: AtomicBool = AtomicBool::new(false);
 /// A plain progress line is on screen (not ended by a new line).
 static LINE: AtomicBool = AtomicBool::new(false);
@@ -96,6 +155,17 @@ fn st() -> std::sync::MutexGuard<'static, State> {
 
 /// Print a message of the run (see `say!`).
 pub fn say(msg: &str) {
+    // Several books open: say which one (messages of an AI begin with "[").
+    let book = ctx();
+    let start = msg.trim_start_matches('\n');
+    let tagged;
+    let msg = if !book.name.is_empty() && !start.is_empty() && !start.starts_with(['[', '>']) && st().running.len() > 1 {
+        let short = Path::new(&book.name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        tagged = format!("{}{} · {start}", &msg[..msg.len() - start.len()], crate::ui::clip(&short, 24));
+        &tagged
+    } else {
+        msg
+    };
     if SCREEN.load(Relaxed) {
         let now = chrono::Local::now().format("%H:%M:%S").to_string();
         let mut s = st();
@@ -122,7 +192,7 @@ pub fn say(msg: &str) {
 
 /// Take no new AI call now (stop or leave the book; calls out still come back).
 pub fn halt() -> bool {
-    DRAIN.load(Relaxed) || SKIP_NOW.load(Relaxed)
+    DRAIN.load(Relaxed) || leaving_book()
 }
 #[cfg(test)]
 pub fn set_drain(on: bool) {
@@ -134,9 +204,9 @@ pub fn paused() -> bool {
 pub fn draining() -> bool {
     DRAIN.load(Relaxed)
 }
-/// The current book is being left (asked on the run screen).
+/// This thread's book is being left (asked on the run screen).
 pub fn leaving_book() -> bool {
-    SKIP_NOW.load(Relaxed)
+    CTX.with(|c| c.borrow().leaving())
 }
 
 pub fn set_pool(p: Arc<Pool>) {
@@ -164,20 +234,20 @@ pub fn skipped(name: &str) -> bool {
     st().skipped.contains(name)
 }
 
-pub fn begin_book(name: &str) {
-    SKIP_NOW.store(false, Relaxed);
+/// A book starts; its threads `enter` what this returns.
+pub fn begin_book(name: &str, cfg_path: &Path) -> Arc<Ctx> {
+    let c = Ctx::new(name, cfg_path);
     let mut s = st();
-    s.current = Some(name.to_string());
-    s.phase = Phase::default();
+    s.running.push(c.clone());
     if let Some(b) = s.books.iter_mut().find(|b| b.name == name) {
         b.state = BookState::Run;
     }
+    c
 }
 
 pub fn end_book(name: &str, state: BookState, note: &str) {
-    SKIP_NOW.store(false, Relaxed);
     let mut s = st();
-    s.current = None;
+    s.running.retain(|c| c.name != name);
     if let Some(b) = s.books.iter_mut().find(|b| b.name == name) {
         b.state = state;
         b.note = note.to_string();
@@ -187,12 +257,12 @@ pub fn end_book(name: &str, state: BookState, note: &str) {
 /// Book settings read again by the watcher (book-level switches such as
 /// "read scans" follow the settings screen within a book).
 pub fn latest_cfg() -> Option<Config> {
-    st().cfg.clone()
+    let c = ctx();
+    newest_cfg(&c.cfg_path)
 }
-
-/// Forget the settings read by the last watcher (a new project starts).
-pub fn set_cfg(c: Option<Config>) {
-    st().cfg = c;
+/// The same for the project of settings file `path`.
+pub fn newest_cfg(path: &Path) -> Option<Config> {
+    st().cfgs.get(path).cloned()
 }
 
 // ---------- progress ----------
@@ -204,7 +274,7 @@ pub fn hms(secs: u64) -> String {
 
 /// A step with a count starts (`what` "Đã dịch (đoạn)", out of `total`).
 pub fn phase(what: &str, total: usize) {
-    st().phase = Phase { what: what.to_string(), done: 0, total, t0: Some(Instant::now()), drawn: None };
+    *ctx().phase() = Phase { what: what.to_string(), done: 0, total, t0: Some(Instant::now()), drawn: None };
 }
 
 fn phase_text(p: &Phase, status: &str) -> String {
@@ -219,35 +289,43 @@ fn phase_text(p: &Phase, status: &str) -> String {
 /// every second (cut to the window width, so it never wraps onto a new line);
 /// output to a file: one line a minute.
 pub fn tick(done: usize) {
-    let mut s = st();
-    s.phase.done = done;
+    let c = ctx();
+    c.phase().done = done;
     if SCREEN.load(Relaxed) {
+        return;
+    }
+    // One line only: it belongs to the book started first.
+    if st().running.first().is_some_and(|f| f.seq != c.seq) {
         return;
     }
     let tty = std::io::stderr().is_terminal();
     let every = if tty { Duration::from_secs(1) } else { Duration::from_secs(60) };
-    if s.phase.drawn.is_some_and(|t| t.elapsed() < every) {
-        return;
+    {
+        let mut p = c.phase();
+        if p.drawn.is_some_and(|t| t.elapsed() < every) {
+            return;
+        }
+        p.drawn = Some(Instant::now());
     }
-    s.phase.drawn = Some(Instant::now());
-    let pool = s.pool.clone();
-    drop(s);
+    let pool = st().pool.clone();
     let status = pool.map(|p| p.status()).unwrap_or_default();
-    let text = phase_text(&st().phase, &status);
+    let text = phase_text(&c.phase(), &status);
     draw_line(&text, tty);
 }
 
 /// The step is over: its last line stays.
 pub fn phase_end(done: usize) {
-    let mut s = st();
-    s.phase.done = done;
+    let c = ctx();
+    c.phase().done = done;
     if SCREEN.load(Relaxed) {
         return;
     }
-    let pool = s.pool.clone();
-    drop(s);
+    let pool = st().pool.clone();
     let status = pool.map(|p| p.status()).unwrap_or_default();
-    let text = phase_text(&st().phase, &status);
+    let text = phase_text(&c.phase(), &status);
+    if st().running.len() > 1 {
+        return say(&text);
+    }
     let tty = std::io::stderr().is_terminal();
     draw_line(&text, tty);
     if tty {
@@ -333,7 +411,7 @@ impl Watcher {
                                     say(&format!("Cài đặt mới: tài khoản {} sẽ vào làm từ sách sau.", new.join(", ")));
                                 }
                             }
-                            st().cfg = Some(cfg);
+                            st().cfgs.insert(cfg_path.clone(), cfg);
                         }
                         Err(e) => say(&format!("Cài đặt mới chưa đọc được (giữ cài đặt cũ): {e:#}")),
                     }
@@ -491,7 +569,6 @@ impl RunUi {
 
     fn toggle_skip(&mut self) {
         let mut s = st();
-        let cur = s.current.clone();
         let Some(b) = s.books.get(self.sel).cloned() else { return };
         let msg = match b.state {
             BookState::Wait => {
@@ -504,8 +581,9 @@ impl RunUi {
                 s.books[self.sel].state = BookState::Wait;
                 format!("Lấy lại sách {} vào hàng chờ.", b.name)
             }
-            BookState::Run if cur.as_deref() == Some(b.name.as_str()) => {
-                if SKIP_NOW.fetch_xor(true, Relaxed) {
+            BookState::Run => {
+                let Some(c) = s.running.iter().find(|c| c.name == b.name).cloned() else { return };
+                if c.skip.fetch_xor(true, Relaxed) {
                     s.skipped.remove(&b.name);
                     format!("Hủy bỏ sách {} — dịch tiếp.", b.name)
                 } else {
@@ -543,11 +621,13 @@ impl RunUi {
         let s = st();
         let running: usize = rows.iter().map(|r| r.active).sum();
         let area = f.area();
+        let n_run = s.running.len().max(1);
+        let book_h = (n_run as u16 * 2 + 2).min((area.height / 3).max(4));
         let lane_h = (rows.len() as u16 + 3).min(area.height / 3).max(4);
         let [head, banner, book, lanes, bottom, foot] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
-            Constraint::Length(4),
+            Constraint::Length(book_h),
             Constraint::Length(lane_h),
             Constraint::Min(4),
             Constraint::Length(1),
@@ -577,8 +657,8 @@ impl RunUi {
                 },
                 Color::Yellow,
             )
-        } else if SKIP_NOW.load(Relaxed) {
-            (format!(" ĐANG BỎ SÁCH NÀY — chờ {running} lượt về rồi sang sách sau · X = hủy"), Color::Yellow)
+        } else if let Some(c) = s.running.iter().find(|c| c.leaving()) {
+            (format!(" ĐANG BỎ {} — chờ lượt của sách này về rồi sang sách sau · X = hủy", c.name), Color::Yellow)
         } else if PAUSE.load(Relaxed) {
             if running > 0 {
                 (format!(" TẠM DỪNG — {running} lượt đang chạy sẽ về và được lưu, không gửi lượt mới · P = chạy tiếp"), Color::Yellow)
@@ -592,33 +672,37 @@ impl RunUi {
         };
         f.render_widget(Paragraph::new(text).style(Style::new().fg(Color::Black).bg(bg).add_modifier(Modifier::BOLD)), banner);
 
-        // Current book and step.
+        // Books being worked on and their step.
         let n = s.books.len();
-        let pos = s.current.as_ref().and_then(|c| s.books.iter().position(|b| &b.name == c));
-        let btitle = match (&s.current, pos) {
-            (Some(_), Some(i)) => format!(" Sách {}/{n} ", i + 1),
-            _ => " Sách ".to_string(),
-        };
+        let btitle = if s.running.len() > 1 { format!(" {} sách đang làm / {n} ", s.running.len()) } else { " Sách ".to_string() };
         let blk = Block::bordered().title(btitle).border_style(Style::new().fg(Color::Cyan));
         let inner = blk.inner(book);
         f.render_widget(blk, book);
-        let [l1, l2] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
-        let name = s.current.clone().unwrap_or_else(|| "(đang chuẩn bị…)".into());
-        f.render_widget(Paragraph::new(Span::styled(crate::ui::clip(&name, l1.width as usize), Style::new().add_modifier(Modifier::BOLD))), l1);
-        if s.phase.t0.is_some() {
-            let p = &s.phase;
+        let rows2 = Layout::vertical(vec![Constraint::Length(1); n_run * 2]).split(inner);
+        if s.running.is_empty() {
+            f.render_widget(Paragraph::new("(đang chuẩn bị…)"), rows2[0]);
+        }
+        for (k, c) in s.running.iter().enumerate() {
+            let (l1, l2) = (rows2[k * 2], rows2[k * 2 + 1]);
+            let pos = s.books.iter().position(|b| b.name == c.name).map(|i| format!("{}/{n} ", i + 1)).unwrap_or_default();
+            let name = format!("{pos}{}", c.name);
+            f.render_widget(Paragraph::new(Span::styled(crate::ui::clip(&name, l1.width as usize), Style::new().add_modifier(Modifier::BOLD))), l1);
+            let p = c.phase();
+            if p.t0.is_none() {
+                continue;
+            }
             let ratio = if p.total > 0 { (p.done.min(p.total) as f64 / p.total as f64).clamp(0.0, 1.0) } else { 0.0 };
             f.render_widget(
                 Gauge::default()
                     .gauge_style(Style::new().fg(Color::Green).bg(Color::DarkGray))
                     .ratio(ratio)
-                    .label(Span::styled(crate::ui::clip(&phase_text(p, ""), l2.width as usize), Style::new().fg(Color::White).add_modifier(Modifier::BOLD))),
+                    .label(Span::styled(crate::ui::clip(&phase_text(&p, ""), l2.width as usize), Style::new().fg(Color::White).add_modifier(Modifier::BOLD))),
                 l2,
             );
         }
 
         // Lanes.
-        let head_row = Row::new(["AI", "Trạng thái", "Đang chạy", "Gọi", "Được", "Lỗi", "TB/lần", "Token vào", "Token ra", "Ghi chú"])
+        let head_row = Row::new(["AI", "Trạng thái", "Đang chạy", "Gọi", "Được", "Lỗi", "TB/lần", "Còn", "Vào mới", "Cache", "Ra", "Ghi chú"])
             .style(Style::new().add_modifier(Modifier::BOLD).fg(Color::Cyan));
         let body: Vec<Row> = rows
             .iter()
@@ -644,7 +728,9 @@ impl RunUi {
                     Cell::from(r.ok.to_string()),
                     Cell::from(Span::styled(r.fails.to_string(), Style::new().fg(if r.fails > 0 { Color::Red } else { Color::Reset }))),
                     Cell::from(if r.calls > 0 { format!("{:.0} s", r.avg_s) } else { "–".into() }),
-                    Cell::from(short_num(r.tok_in)),
+                    Cell::from(r.left.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "–".into())),
+                    Cell::from(short_num(r.tok_new)),
+                    Cell::from(short_num(r.tok_cache)),
                     Cell::from(short_num(r.tok_out)),
                     Cell::from(note.join(" · ")),
                 ])
@@ -659,12 +745,14 @@ impl RunUi {
             Constraint::Length(6),
             Constraint::Length(5),
             Constraint::Length(7),
-            Constraint::Length(9),
+            Constraint::Length(5),
             Constraint::Length(8),
+            Constraint::Length(8),
+            Constraint::Length(7),
             Constraint::Min(10),
         ];
         f.render_widget(
-            Table::new(body, widths).header(head_row).block(Block::bordered().title(" Tài khoản AI ").border_style(Style::new().fg(Color::Cyan))),
+            Table::new(body, widths).header(head_row).block(Block::bordered().title(" Tài khoản AI · \"Còn\" = hạn mức gói còn lại, còn nhiều thì được giao nhiều ").border_style(Style::new().fg(Color::Cyan))),
             lanes,
         );
 
@@ -689,7 +777,10 @@ impl RunUi {
                     BookState::Wait => ("·", "chờ".to_string(), Color::Gray),
                     BookState::Run => (
                         "▶",
-                        if s.phase.total > 0 { format!("{}%", s.phase.done.min(s.phase.total) * 100 / s.phase.total) } else { "đang".into() },
+                        match s.running.iter().find(|c| c.name == b.name).map(|c| c.phase()).filter(|p| p.total > 0) {
+                            Some(p) => format!("{}%", p.done.min(p.total) * 100 / p.total),
+                            None => "đang".into(),
+                        },
                         Color::Cyan,
                     ),
                     BookState::Done => ("✓", "xong".into(), Color::Green),
@@ -762,9 +853,11 @@ mod tests {
     #[test]
     fn run_screen_draws_at_any_size() {
         set_books(&["A.pdf".into(), "B rất dài tên sách y khoa.pdf".into(), "C.pdf".into()]);
-        begin_book("A.pdf");
+        enter(begin_book("A.pdf", Path::new("")));
         phase("Trang scan", 600);
-        st().phase.done = 409;
+        ctx().phase().done = 409;
+        let b = begin_book("C.pdf", Path::new(""));
+        *b.phase() = Phase { what: "Đã dịch (đoạn)".into(), done: 1, total: 4, t0: Some(Instant::now()), drawn: None };
         let mut ui = RunUi { sel: 5, t0: Instant::now(), folder: "sach".into() };
         for (w, h) in [(120, 40), (60, 14), (20, 6)] {
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -779,10 +872,13 @@ mod tests {
                     }
                 }
                 assert!(text.contains("Trang scan 409/600 (68%)"), "{text}");
+                assert!(text.contains("Đã dịch (đoạn) 1/4 (25%)"), "{text}");
                 assert!(text.contains("ĐANG CHẠY") || text.contains("TẮT"));
             }
         }
         assert!(ui.sel < 3);
         end_book("A.pdf", BookState::Done, "");
+        assert_eq!(st().running.len(), 1);
+        end_book("C.pdf", BookState::Done, "");
     }
 }

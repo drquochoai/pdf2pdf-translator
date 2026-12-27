@@ -939,12 +939,14 @@ fn batch_size(chars: usize, lo: usize, width: usize, auto: bool) -> usize {
 /// in place): `<what> done/total (pct) · đang chạy: claude 6 · codex 4 · 3:10 · còn ~12:00`.
 fn with_progress<R>(what: &str, total: usize, done: &std::sync::atomic::AtomicUsize, _pool: &Pool, f: impl FnOnce() -> R) -> R {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let book = live::ctx();
     // AI calls run for hours: keep Windows from sleeping meanwhile.
     let _awake = sys::KeepAwake::new();
     let stop = AtomicBool::new(false);
     live::phase(what, total);
     let r = std::thread::scope(|sc| {
         sc.spawn(|| {
+            live::enter(book);
             while !stop.load(Relaxed) {
                 live::tick(done.load(Relaxed).min(total));
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1024,6 +1026,7 @@ fn translate(
     gl: &Glossary,
     log: &Arc<Log>,
 ) -> Result<bool> {
+    live::ctx().set_read();
     let mut done = load_done(book);
     let back = recover_answers(book, src, c.chu_trong_hinh, &mut done, &c.ngon_ngu);
     if back > 0 {
@@ -1055,7 +1058,7 @@ fn translate(
     let bs = batches(&todo, lo);
     let total = todo.len();
     say!("Cần dịch {total} đoạn, {chars} ký tự, {} lô ~{lo} ký tự (tối đa {width} lần gọi cùng lúc).", bs.len());
-    let names: Vec<String> = pool.map(|p| p.lanes.iter().map(|l| l.agent.label()).collect()).unwrap_or_default();
+    let names: Vec<String> = pool.map(|p| p.lanes().iter().map(|l| l.agent.label()).collect()).unwrap_or_default();
     log.ev("bat_dau", json!({"ai": names, "doan": total, "ky_tu": chars, "lo": bs.len(), "co_lo": lo,
         "song_song": width, "prompt_v": PROMPT_VERSION, "thu": pool.is_none()}));
     let done_path = book.p("ban-dich.json");
@@ -1996,11 +1999,42 @@ fn build_pool(cfg: &config::Config, work: &Path) -> Result<Pool> {
     Ok(pool)
 }
 
+/// Work folders of the books open now: a copy of a book (same content, same
+/// folder) waits for the first one, then finds everything done.
+struct InUse(PathBuf);
+
+static IN_USE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl InUse {
+    fn wait(dir: &Path) -> Result<InUse> {
+        loop {
+            {
+                let mut v = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+                if !v.iter().any(|d| d == dir) {
+                    v.push(dir.to_path_buf());
+                    return Ok(InUse(dir.to_path_buf()));
+                }
+            }
+            if live::halt() {
+                bail!("dừng theo lệnh khi đang chờ bản giống hệt làm xong");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        IN_USE.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| *d != self.0);
+    }
+}
+
 /// Translate (what is missing), shorten, read scans, rebuild. `true` = done.
 fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: bool) -> Result<(bool, Option<PathBuf>, BookStats)> {
     let t0 = std::time::Instant::now();
-    let ai0 = pool.map(|p| p.totals()).unwrap_or_default();
+    let ai0 = live::ctx().totals();
     let book = Book::open(c)?;
+    let _alone = InUse::wait(&book.dir)?;
     let log = Arc::new(Log::open(&book.p("nhat-ky.jsonl"))?);
     let ai = pool.filter(|_| cfg.sach.ai_xem_mau).map(|p| (p, cfg.sach.so_trang_mau, &*log));
     let src = extract(&book, c, cfg.may.phan_tram, ai)?;
@@ -2064,7 +2098,7 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
         doan_dich_moi: after.saturating_sub(before),
         doan_con_thieu: items.len() - after,
         trang_con_thieu: miss_pages.len(),
-        ai: pool.map(|p| p.totals().minus(&ai0)).unwrap_or_default(),
+        ai: live::ctx().totals().minus(&ai0),
         mb: out.as_ref().and_then(|o| std::fs::metadata(o).ok()).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0),
         pdf: out.as_ref().map(|o| o.display().to_string()),
         loi: None,
@@ -2520,8 +2554,20 @@ struct Part {
     list: Vec<duan::Book>,
 }
 
-/// Run projects one after the other with one AI queue (`Pool`). While it
-/// runs, the settings files are followed and the run screen takes keys
+/// A book being worked on in its own thread.
+struct Going {
+    pi: usize,
+    name: String,
+    ctx: Arc<live::Ctx>,
+    out_dir: PathBuf,
+    t0: std::time::Instant,
+    th: std::thread::JoinHandle<Result<(bool, Option<PathBuf>, BookStats)>>,
+}
+
+/// Run projects in order with one AI queue (`Pool`). The next book starts
+/// when none is open, or as soon as an AI has nothing to do (this book is
+/// being built, or waits for its last calls) and the machine has room:
+/// `[may] sach_cung_luc` books at most. While it runs, the settings files are followed and the run screen takes keys
 /// (pause, stop gently, leave a book, open the settings): `live`.
 fn run_projects(projects: &[duan::Project], cfg_path: Option<&Path>, only: &[String], thu: bool, chi_dung: bool) -> Result<()> {
     let live_run = !thu && !chi_dung;
@@ -2557,194 +2603,220 @@ fn run_projects(projects: &[duan::Project], cfg_path: Option<&Path>, only: &[Str
     let label = |p: &duan::Project, b: &duan::Book| if multi { format!("{} › {}", p.meta.ten, b.key) } else { b.key.clone() };
     let all_names = |parts: &[Part]| parts.iter().flat_map(|x| x.list.iter().map(|b| label(&x.p, b))).collect::<Vec<_>>();
     let work = parts[0].cfg.sach.thu_muc_lam_viec.clone();
-    let mut pool: Option<Arc<Pool>> = if live_run { Some(Arc::new(build_pool(&parts[0].cfg, &work)?)) } else { None };
+    let pool: Option<Arc<Pool>> = if live_run { Some(Arc::new(build_pool(&parts[0].cfg, &work)?)) } else { None };
     if let Some(p) = &pool {
         live::set_pool(p.clone());
     }
     live::set_books(&all_names(&parts));
     let screen = if live_run { live::Screen::start(&parts[0].p.dir) } else { None };
+    let _awake = sys::KeepAwake::new();
     let started = chrono::Local::now();
     let t_run = std::time::Instant::now();
-    let mut stats: Vec<BookStats> = Vec::new();
+    let secs_ago = |t: Option<std::time::Instant>, s: f32| t.is_some_and(|t| t.elapsed().as_secs_f32() >= s);
+    // (project, book), in the order they end; put back in start order below.
+    let mut results: Vec<(usize, BookStats)> = Vec::new();
     let (mut ok, mut left, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut met: HashSet<String> = HashSet::new();
-    let mut stopped_early = false;
-    let mut first = true;
-    let mut per_project: Vec<(PathBuf, Vec<BookStats>)> = Vec::new();
-    'projects: for pi in 0..parts.len() {
-        if live::draining() {
-            stopped_early = true;
+    let mut met: Vec<String> = Vec::new();
+    let mut going: Vec<Going> = Vec::new();
+    let mut watch: HashMap<usize, live::Watcher> = HashMap::new();
+    let (mut stop, mut first, mut cur) = (false, true, usize::MAX);
+    let mut hungry: Option<std::time::Instant> = None;
+    let mut looked: Option<std::time::Instant> = None;
+    loop {
+        // Books that ended.
+        while let Some(k) = going.iter().position(|g| g.th.is_finished()) {
+            let g = going.remove(k);
+            let name = g.name;
+            let r = g.th.join().unwrap_or_else(|_| Err(anyhow!("lỗi bất ngờ trong chương trình khi làm sách này")));
+            match r {
+                Ok((complete, out, mut st)) => {
+                    st.ten = name.clone();
+                    if let Some(o) = out {
+                        let mut file = file_name(&o);
+                        if chi_dung && st.doan_con_thieu > 0 {
+                            file = file.replace(".pdf", ".DO-DANG.pdf");
+                        }
+                        let dst = g.out_dir.join(file);
+                        if let Err(e) = std::fs::copy(&o, &dst) {
+                            say!("Không chép được bản dịch của {name} vào {} ({e}) — đang mở file đó? Bản gốc: {}", dst.display(), o.display());
+                        }
+                        st.pdf = Some(dst.display().to_string());
+                    }
+                    if complete {
+                        ok.push(name.clone());
+                        live::end_book(&name, live::BookState::Done, "");
+                    } else {
+                        left.push(name.clone());
+                        if g.ctx.leaving() {
+                            st.loi = Some("bỏ giữa chừng theo lệnh (chạy lại để dịch tiếp)".into());
+                            say!("Đã bỏ {name} — sang sách sau.");
+                            live::end_book(&name, live::BookState::Skip, "bỏ giữa chừng");
+                        } else if chi_dung {
+                            live::end_book(&name, live::BookState::Left, "");
+                        } else if live::draining() {
+                            live::end_book(&name, live::BookState::Left, "dừng êm");
+                            stop = true;
+                        } else if pool.as_ref().is_some_and(|p| !p.all_out()) {
+                            // Something of this book only (scans no AI reads, passages
+                            // refused every time): the other books go on.
+                            live::end_book(&name, live::BookState::Left, "chưa xong");
+                            say!("{name} chưa xong (xem nhật ký) — làm tiếp sách sau.");
+                        } else {
+                            live::end_book(&name, live::BookState::Left, "hết hạn mức");
+                            say!("Mọi AI đều đã hết hạn mức — dừng. Phần đã dịch được giữ.");
+                            stop = true;
+                        }
+                    }
+                    results.push((g.pi, st));
+                }
+                Err(e) => {
+                    say!("Lỗi với {name}: {e:#}");
+                    let st = BookStats {
+                        ten: name.clone(),
+                        trang_thai: "loi".into(),
+                        giay: g.t0.elapsed().as_secs(),
+                        loi: Some(format!("{e:#}")),
+                        ..Default::default()
+                    };
+                    results.push((g.pi, st));
+                    failed.push(name.clone());
+                    live::end_book(&name, live::BookState::Error, "");
+                }
+            }
+            looked = None;
+        }
+        watch.retain(|pi, _| *pi == cur || going.iter().any(|g| g.pi == *pi));
+        stop |= live::draining() && going.is_empty();
+        if going.is_empty() && stop {
             break;
         }
-        let (dir_out, path) = (parts[pi].p.out_root(), parts[pi].path.clone());
-        let _watch = live_run.then(|| live::Watcher::start(path.clone(), &dir_out));
-        live::set_cfg(None);
-        if multi {
-            say!("\n=== Dự án: {} ({} sách) ===", parts[pi].p.meta.ten, parts[pi].list.len());
-        }
-        let n0 = stats.len();
-        loop {
-            if live::draining() {
-                stopped_early = true;
-                break;
+        // Another book besides the open ones?
+        if !going.is_empty() {
+            let most = live::newest_cfg(&parts[cur].path).unwrap_or_else(|| parts[cur].cfg.clone()).may.sach_cung_luc.max(1);
+            let idle = !stop && !live::draining() && going.len() < most && going.iter().all(|g| g.ctx.is_read()) && pool.as_ref().is_some_and(|p| p.hungry());
+            if !idle {
+                hungry = None;
+            } else if hungry.is_none() {
+                hungry = Some(std::time::Instant::now());
             }
-            // Settings and book list as they are now (changed in the settings
-            // screen while the last book ran: unticked books are left out, new
-            // ones join). A new project: its settings.
+            // Idle for a moment (not just between two steps), nothing found lately, room.
+            let go = secs_ago(hungry, 1.5) && (looked.is_none() || secs_ago(looked, 15.0)) && pool.as_ref().is_some_and(|p| p.gate.room());
+            if !go {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+        }
+        looked = Some(std::time::Instant::now());
+        // The next book, from the first project still at work. Settings and
+        // book lists as they are now (changed in the settings screen while the
+        // others ran: unticked books are left out, new ones join).
+        let from = going.iter().map(|g| g.pi).min().unwrap_or(if cur == usize::MAX { 0 } else { cur });
+        let mut next = None;
+        for pi in from..parts.len() {
             if live_run && !first {
-                if let Ok(c) = config::load(&path) {
+                if let Ok(c) = config::load(&parts[pi].path) {
                     parts[pi].cfg = c;
                 }
                 let l = project_books(&parts[pi].p, &parts[pi].cfg, only, true);
                 parts[pi].list = l;
                 live::set_books(&all_names(&parts));
-                if let Some(p) = &pool {
-                    for m in p.apply(&parts[pi].cfg) {
-                        say!("Cài đặt: {m}");
-                    }
-                    // Accounts added since the start: a new pool (no call is out now).
-                    let new = p.missing(&parts[pi].cfg);
-                    if !new.is_empty() {
-                        match Pool::build(&parts[pi].cfg, &work) {
-                            Ok((np, _)) => {
-                                say!("Thêm tài khoản {} vào lần chạy.", new.join(", "));
-                                let np = Arc::new(np);
-                                live::set_pool(np.clone());
-                                pool = Some(np);
-                            }
-                            Err(e) => say!("Chưa thêm được tài khoản {}: {e:#}", new.join(", ")),
-                        }
-                    }
-                }
             }
-            first = false;
             let part = &parts[pi];
-            let Some(book) = part.list.iter().find(|b| !met.contains(&label(&part.p, b)) && !live::skipped(&label(&part.p, b))).cloned() else { break };
-            let name = label(&part.p, &book);
-            met.insert(name.clone());
-            let i = part.list.iter().position(|b| b == &book).unwrap_or(0);
-            say!("\n>>> [{}/{}] {name}", i + 1, part.list.len());
-            live::begin_book(&name);
-            let cfg = part.cfg.clone();
-            let out_dir = part.p.out_dir(&book);
-            claude::ensure_dir(&out_dir)?;
-            let c = Common {
-                pdf: book.path.clone(),
-                trang: (!cfg.sach.trang.trim().is_empty()).then(|| cfg.sach.trang.clone()),
-                thu_muc: work.clone(),
-                ngon_ngu: cfg.sach.ngon_ngu.clone(),
-                chu_trong_hinh: cfg.sach.chu_trong_hinh,
-            };
-            let t_book = std::time::Instant::now();
-            let failed_book = |e: anyhow::Error| BookStats {
-                ten: name.clone(),
-                trang_thai: "loi".into(),
-                giay: t_book.elapsed().as_secs(),
-                loi: Some(format!("{e:#}")),
-                ..Default::default()
-            };
-            if chi_dung {
-                match build_book(&c, &cfg) {
-                    Ok((out, mut st)) => {
-                        let name_out = if st.doan_con_thieu > 0 {
-                            out.file_name().unwrap().to_string_lossy().replace(".pdf", ".DO-DANG.pdf")
-                        } else {
-                            out.file_name().unwrap().to_string_lossy().to_string()
-                        };
-                        let dst = out_dir.join(name_out);
-                        let _ = std::fs::copy(&out, &dst);
-                        st.ten = name.clone();
-                        st.pdf = Some(dst.display().to_string());
-                        if st.trang_thai == "xong" { ok.push(name.clone()) } else { left.push(name.clone()) }
-                        stats.push(st);
-                    }
-                    Err(e) => {
-                        say!("Lỗi với {name}: {e:#}");
-                        stats.push(failed_book(e));
-                        failed.push(name.clone());
-                    }
-                }
-                continue;
-            }
-            match run_book(&c, &cfg, pool.as_deref(), false) {
-                Ok((complete, out, mut st)) => {
-                    st.ten = name.clone();
-                    if let Some(o) = out {
-                        let dst = out_dir.join(o.file_name().unwrap());
-                        let _ = std::fs::copy(&o, &dst);
-                        st.pdf = Some(dst.display().to_string());
-                    }
-                    if complete {
-                        stats.push(st);
-                        ok.push(name.clone());
-                        live::end_book(&name, live::BookState::Done, "");
-                    } else if live::leaving_book() {
-                        st.loi = Some("bỏ giữa chừng theo lệnh (chạy lại để dịch tiếp)".into());
-                        stats.push(st);
-                        left.push(name.clone());
-                        say!("Đã bỏ {name} — sang sách sau.");
-                        live::end_book(&name, live::BookState::Skip, "bỏ giữa chừng");
-                    } else if live::draining() {
-                        stats.push(st);
-                        left.push(name.clone());
-                        live::end_book(&name, live::BookState::Left, "dừng êm");
-                        stopped_early = true;
-                        per_project.push((dir_out.clone(), stats[n0..].to_vec()));
-                        break 'projects;
-                    } else {
-                        stats.push(st);
-                        left.push(name.clone());
-                        live::end_book(&name, live::BookState::Left, "hết hạn mức");
-                        say!("Mọi AI đều đã hết hạn mức — dừng. Phần đã dịch được giữ.");
-                        stopped_early = true;
-                        per_project.push((dir_out.clone(), stats[n0..].to_vec()));
-                        break 'projects;
-                    }
-                }
-                Err(e) => {
-                    say!("Lỗi với {name}: {e:#}");
-                    stats.push(failed_book(e));
-                    failed.push(name.clone());
-                    live::end_book(&name, live::BookState::Error, "");
-                }
+            if let Some(b) = part.list.iter().find(|b| !met.contains(&label(&part.p, b)) && !live::skipped(&label(&part.p, b))) {
+                next = Some((pi, b.clone()));
+                break;
             }
         }
-        per_project.push((dir_out, stats[n0..].to_vec()));
+        let Some((pi, book)) = next else {
+            if going.is_empty() {
+                break;
+            }
+            continue;
+        };
+        // A project with other AIs waits: the lanes follow one choice at a time.
+        let same_ai = |a: usize, b: usize| serde_json::to_string(&parts[a].cfg.ai).ok() == serde_json::to_string(&parts[b].cfg.ai).ok();
+        if going.iter().any(|g| g.pi != pi && !same_ai(g.pi, pi)) {
+            continue;
+        }
+        if let Some(p) = pool.as_ref().filter(|_| !first) {
+            for m in p.apply(&parts[pi].cfg) {
+                say!("Cài đặt: {m}");
+            }
+            for m in p.join(&parts[pi].cfg, &work) {
+                say!("{m}");
+            }
+        }
+        first = false;
+        let part = &parts[pi];
+        if pi != cur {
+            cur = pi;
+            if multi {
+                say!("\n=== Dự án: {} ({} sách) ===", part.p.meta.ten, part.list.len());
+            }
+        }
+        if live_run {
+            watch.entry(pi).or_insert_with(|| live::Watcher::start(part.path.clone(), &part.p.out_root()));
+        }
+        let name = label(&part.p, &book);
+        met.push(name.clone());
+        let i = part.list.iter().position(|b| b == &book).unwrap_or(0);
+        let along = if going.is_empty() { "" } else { "  (dịch gối đầu: AI đang rảnh)" };
+        say!("\n>>> [{}/{}] {name}{along}", i + 1, part.list.len());
+        let cfg = part.cfg.clone();
+        let out_dir = part.p.out_dir(&book);
+        let c = Common {
+            pdf: book.path.clone(),
+            trang: (!cfg.sach.trang.trim().is_empty()).then(|| cfg.sach.trang.clone()),
+            thu_muc: work.clone(),
+            ngon_ngu: cfg.sach.ngon_ngu.clone(),
+            chu_trong_hinh: cfg.sach.chu_trong_hinh,
+        };
+        let ctx = live::begin_book(&name, &part.path);
+        let (ctx2, pool2, dir2) = (ctx.clone(), pool.clone(), out_dir.clone());
+        let th = std::thread::spawn(move || {
+            live::enter(ctx2);
+            claude::ensure_dir(&dir2)?;
+            if chi_dung {
+                build_book(&c, &cfg).map(|(out, st)| (st.trang_thai == "xong", Some(out), st))
+            } else {
+                run_book(&c, &cfg, pool2.as_deref(), false)
+            }
+        });
+        going.push(Going { pi, name, ctx, out_dir, t0: std::time::Instant::now(), th });
+        hungry = None;
     }
+    drop(watch);
+    results.sort_by_key(|(_, s)| met.iter().position(|n| *n == s.ten));
     // Books not reached (the run stopped early, or left out) count as not done.
-    for part in &parts {
-        let mut extra = Vec::new();
+    for (pi, part) in parts.iter().enumerate() {
         for b in &part.list {
             let name = label(&part.p, b);
-            if !stats.iter().any(|s| s.ten == name) {
+            if !results.iter().any(|(_, s)| s.ten == name) {
                 let why = if live::skipped(&name) {
                     "bỏ qua trong lần chạy này (theo lệnh)"
-                } else if stopped_early {
+                } else if stop {
                     "chưa tới lượt (lần chạy dừng sớm)"
                 } else {
                     "chưa tới lượt"
                 };
-                let s = BookStats { ten: name.clone(), trang_thai: "chua_xong".into(), loi: Some(why.into()), ..Default::default() };
-                extra.push(s.clone());
-                stats.push(s);
+                results.push((pi, BookStats { ten: name.clone(), trang_thai: "chua_xong".into(), loi: Some(why.into()), ..Default::default() }));
                 left.push(name);
-            }
-        }
-        if !extra.is_empty() {
-            match per_project.iter_mut().find(|(d, _)| *d == part.p.out_root()) {
-                Some((_, v)) => v.extend(extra),
-                None => per_project.push((part.p.out_root(), extra)),
             }
         }
     }
     let keys: HashMap<String, (String, String)> =
         parts.iter().flat_map(|part| part.list.iter().map(move |b| (label(&part.p, b), (part.p.id.clone(), b.key.clone())))).collect();
-    for st in stats.iter_mut().chain(per_project.iter_mut().flat_map(|(_, v)| v.iter_mut())) {
+    for (_, st) in &mut results {
         if let Some((id, key)) = keys.get(&st.ten) {
             st.du_an = id.clone();
             st.khoa = key.clone();
         }
     }
+    let per_project: Vec<(PathBuf, Vec<BookStats>)> = (0..parts.len())
+        .map(|pi| (parts[pi].p.out_root(), results.iter().filter(|r| r.0 == pi).map(|r| r.1.clone()).collect::<Vec<_>>()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let stats: Vec<BookStats> = results.into_iter().map(|r| r.1).collect();
     drop(screen);
     let pool = pool.as_deref();
     let secs = t_run.elapsed().as_secs();

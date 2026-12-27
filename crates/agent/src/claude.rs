@@ -79,6 +79,9 @@ pub struct Agent {
     /// Extra environment for the child (e.g. `CLAUDE_CONFIG_DIR` / `CODEX_HOME`
     /// of a second subscription account).
     pub env: Vec<(String, String)>,
+    /// Login folder of the CLI (Codex keeps its model list there).
+    pub home: Option<PathBuf>,
+    lean: std::sync::Mutex<Lean>,
 }
 
 impl Agent {
@@ -98,8 +101,73 @@ impl Agent {
             json_mode: false,
             cmd: Vec::new(),
             env: Vec::new(),
+            home: None,
+            lean: Default::default(),
         }
     }
+}
+
+/// Codex only: how its own tools and texts are left out of a call. Measured
+/// (codex 0.180): without this every call carries ~29k characters of tool
+/// definitions, skills, sub-agent rules… and the model can run scripts in a
+/// loop (one call = up to 13 round trips, each reading everything again).
+#[derive(Default)]
+struct Lean {
+    /// Settings this Codex version does not know (left out from then on).
+    unknown: Vec<String>,
+    /// A call with the lean settings came back / they do not work here.
+    proven: bool,
+    off: bool,
+    /// The model list without tools: made once (`None` inside = not possible).
+    catalog: Option<Option<PathBuf>>,
+}
+
+/// Codex settings that switch off what a translation never needs.
+const CODEX_LEAN: [&str; 22] = [
+    "features.apps=false",
+    "features.plugins=false",
+    "features.remote_plugin=false",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
+    "features.code_mode=false",
+    "features.code_mode_host=false",
+    "features.image_generation=false",
+    "features.view_image=false",
+    "features.goals=false",
+    "features.sleep_tool=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+    "features.hooks=false",
+    "features.tool_suggest=false",
+    "features.memories=false",
+    "features.workspace_dependencies=false",
+    "features.skill_mcp_dependency_install=false",
+    "include_permissions_instructions=false",
+    "include_environment_context=false",
+    "skills.include_instructions=false",
+    "project_doc_max_bytes=0",
+];
+
+/// The setting a Codex error says it does not know ("unknown configuration
+/// field `features.x` …").
+fn unknown_setting(msg: &str) -> Option<String> {
+    let rest = &msg[msg.find("unknown configuration field")?..];
+    rest.split('`').nth(1).map(str::to_string)
+}
+
+/// Codex's own model list with every tool taken out of each model.
+fn bare_models(list: &Value) -> Option<Value> {
+    let mut models = list["models"].as_array()?.clone();
+    for m in &mut models {
+        let m = m.as_object_mut()?;
+        m.insert("tool_mode".into(), "direct".into());
+        m.insert("shell_type".into(), "disabled".into());
+        m.insert("experimental_supported_tools".into(), serde_json::json!([]));
+        m.insert("apply_patch_tool_type".into(), Value::Null);
+        m.insert("supports_search_tool".into(), false.into());
+        m.shift_remove("multi_agent_version");
+    }
+    Some(serde_json::json!({ "models": models }))
 }
 
 /// What one call cost and returned.
@@ -300,10 +368,65 @@ impl Agent {
         })
     }
 
+    /// The settings of `Lean` for the next call; empty = not used here.
+    fn codex_lean(&self) -> Vec<String> {
+        let mut l = self.lean.lock().unwrap_or_else(|e| e.into_inner());
+        if l.off {
+            return Vec::new();
+        }
+        if l.catalog.is_none() {
+            let made = self.home.as_ref().and_then(|h| {
+                let list: Value = serde_json::from_slice(&std::fs::read(h.join("models_cache.json")).ok()?).ok()?;
+                let bare = bare_models(&list)?;
+                // A model Codex has not listed yet must keep Codex's own data.
+                let known = self.model.is_empty() || bare["models"].as_array()?.iter().any(|m| m["slug"] == self.model.as_str());
+                known.then(|| write_if_changed(&self.cwd.join("models.json"), &bare.to_string()).ok())?
+            });
+            l.catalog = Some(made);
+        }
+        let mut v: Vec<String> = CODEX_LEAN.iter().map(|s| s.to_string()).collect();
+        if let Some(Some(p)) = &l.catalog {
+            v.push(format!("model_catalog_json={}", toml_str(p)));
+        }
+        v.retain(|s| !l.unknown.iter().any(|u| s.split('=').next() == Some(u.as_str())));
+        v
+    }
+
+    /// One Codex call with the lean settings. Another Codex version may not
+    /// know some of them (left out one by one) or refuse them altogether
+    /// (a call without them works: not used any more).
+    fn ask_codex(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+        loop {
+            let lean = self.codex_lean();
+            let e = match self.codex_once(system, user, schema, images, &lean) {
+                Err(CallError::Other(e)) if !lean.is_empty() => e,
+                r => return r,
+            };
+            let mut l = self.lean.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(u) = unknown_setting(&e).filter(|u| lean.iter().any(|s| s.split('=').next() == Some(u.as_str()))) {
+                if !l.unknown.contains(&u) {
+                    l.unknown.push(u);
+                }
+                continue;
+            }
+            // Timed out: slow or offline, nothing to do with the settings.
+            if l.proven || e.starts_with("quá ") {
+                return Err(CallError::Other(e));
+            }
+            drop(l);
+            let r = self.codex_once(system, user, schema, images, &[]);
+            if r.is_ok() {
+                self.lean.lock().unwrap_or_else(|e| e.into_inner()).off = true;
+                crate::say!("[codex] bản Codex này không nhận chế độ gọn — chạy kiểu cũ (tốn thêm token mỗi lượt).");
+            }
+            return r;
+        }
+    }
+
     /// `codex exec`: the system prompt replaces Codex's own instructions
     /// (`model_instructions_file`, ~5k tokens less per call), shell tools are
     /// off, the sandbox is read-only and nothing is asked or kept.
-    fn ask_codex(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf]) -> Result<Reply, CallError> {
+    fn codex_once(&self, system: &str, user: &str, schema: &Value, images: &[PathBuf], lean: &[String]) -> Result<Reply, CallError> {
         let t0 = Instant::now();
         let sys = system_file(&self.cwd, system)?;
         let mut cmd = Command::new(&self.exe);
@@ -316,6 +439,9 @@ impl Agent {
             .arg(format!("model_instructions_file={}", toml_str(&sys)))
             .arg("-c")
             .arg(format!("model_reasoning_effort={}", if self.think { "medium" } else { "low" }));
+        for s in lean {
+            cmd.arg("-c").arg(s);
+        }
         if !self.model.is_empty() {
             cmd.args(["-m", &self.model]);
         }
@@ -350,6 +476,9 @@ impl Agent {
             let msg = error.unwrap_or_else(|| format!("{} {}", stdout.trim(), stderr.trim()));
             return Err(classify(&msg, status.code()));
         };
+        if !lean.is_empty() {
+            self.lean.lock().unwrap_or_else(|e| e.into_inner()).proven = true;
+        }
         let n = |k: &str| usage[k].as_u64().unwrap_or(0);
         let cached = n("cached_input_tokens");
         Ok(Reply {
@@ -814,6 +943,28 @@ mod tests {
         assert!(matches!(classify("Rate limit reached, try again in 2s", Some(1)), CallError::Busy(_)));
         assert!(matches!(classify("Claude AI usage limit reached|1735000000", Some(1)), CallError::Limit(_)));
         assert!(matches!(classify("You exceeded your current quota (rate limit)", Some(1)), CallError::Limit(_)));
+    }
+
+    #[test]
+    fn codex_settings_it_does_not_know_are_found() {
+        let e = "Error: unknown configuration field `features.goals` for -c/--config. Use a dedicated flag";
+        assert_eq!(unknown_setting(e).as_deref(), Some("features.goals"));
+        assert!(unknown_setting("stream error").is_none());
+        let a = Agent::cli(Ai::Codex, "codex".into(), "m".into(), Duration::from_secs(1), ".".into());
+        let n = a.codex_lean().len();
+        assert_eq!(n, CODEX_LEAN.len());
+        a.lean.lock().unwrap().unknown.push("features.goals".into());
+        assert_eq!(a.codex_lean().len(), n - 1);
+    }
+
+    #[test]
+    fn the_model_list_loses_its_tools() {
+        let v = serde_json::json!({"models": [{"slug": "m", "tool_mode": "code_mode_only", "multi_agent_version": "v2", "context_window": 9}]});
+        let b = bare_models(&v).unwrap();
+        let m = &b["models"][0];
+        assert_eq!((m["tool_mode"].as_str(), m["context_window"].as_u64()), (Some("direct"), Some(9)));
+        assert!(m.get("multi_agent_version").is_none());
+        assert!(bare_models(&serde_json::json!({})).is_none());
     }
 
     #[test]

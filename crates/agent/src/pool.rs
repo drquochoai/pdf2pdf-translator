@@ -7,6 +7,12 @@
 //! one that keeps failing stops; the others carry on. Nothing stops until
 //! every lane is out. Every process start also passes the machine gate
 //! (`sys::Gate`: CPU / memory share).
+//!
+//! Several books may run at once (`run` from several threads): they share the
+//! lanes, their parallel calls are counted together, and the book started
+//! first is served first; the next one takes what it leaves idle (`hungry`).
+//! Accounts with more of their plan left work more (`weigh`): the automatic
+//! parallel calls follow what is left, and a call goes to the fuller one first.
 
 use crate::claude::{self, Agent, CallError};
 use crate::hanmuc;
@@ -15,8 +21,8 @@ use crate::sys::Gate;
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub struct Lane {
@@ -35,6 +41,17 @@ pub struct Lane {
     scan: AtomicBool,
     backup: AtomicBool,
     cap: AtomicUsize,
+    /// `song_song = 0`: `cap` is a default, scaled by `scale` (‰) = what is
+    /// left of this account's plan against the others.
+    auto: AtomicBool,
+    scale: AtomicU32,
+    /// Plan left, in ‰ (`UNKNOWN` = the service does not tell); shared with
+    /// the thread that asks for it.
+    left: Arc<AtomicU32>,
+    /// `left` split between the lanes of one login; 0 = unknown.
+    weight: AtomicU32,
+    /// Id of the login: two lanes with the same one share a plan. Never shown.
+    account: Option<String>,
     /// Rest after a plan limit; zero = off for the run (unless `wait`).
     pub rest: Duration,
     /// At a plan limit: wait until it resets (or probe every `probe`), never off.
@@ -44,6 +61,22 @@ pub struct Lane {
     pub limits: hanmuc::Source,
     pub est_mb: u64,
     st: Mutex<LaneState>,
+}
+
+const UNKNOWN: u32 = u32::MAX;
+/// How often the plan limits are read again.
+const POLL_EVERY: Duration = Duration::from_secs(300);
+/// How often (300 ms each) a call is left to a fuller account before this
+/// lane takes it anyway: jobs never wait long.
+const YIELDS: u32 = 3;
+
+/// One of the parallel calls of a lane, over all books.
+struct Claim<'a>(&'a Lane);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.st.lock().unwrap().active -= 1;
+    }
 }
 
 #[derive(Default)]
@@ -164,12 +197,42 @@ impl Lane {
     }
     /// Parallel calls allowed now.
     pub fn cap(&self) -> usize {
-        self.cap.load(Relaxed).max(1)
+        let n = self.cap.load(Relaxed).max(1);
+        if self.auto.load(Relaxed) {
+            ((n as f64 * self.scale.load(Relaxed) as f64 / 1000.0).round() as usize).max(1)
+        } else {
+            n
+        }
+    }
+    fn plan_left(&self) -> Option<f64> {
+        Some(self.left.load(Relaxed)).filter(|&v| v != UNKNOWN).map(|v| v as f64 / 10.0)
+    }
+    fn claim(&self) -> Option<Claim<'_>> {
+        let cap = self.cap();
+        let mut s = self.st.lock().unwrap();
+        if s.active >= cap {
+            return None;
+        }
+        s.active += 1;
+        Some(Claim(self))
+    }
+    /// Calls running for its share, one more included (low = has room).
+    fn load(&self) -> Option<f64> {
+        let w = self.weight.load(Relaxed);
+        (w > 0).then(|| (self.st.lock().unwrap().active + 1) as f64 / w as f64)
     }
 
     /// Tokens a call used (for `token_moi_phut`) and totals.
     pub fn used_reply(&self, r: &claude::Reply) {
         self.used(r.input_tokens + r.cache_read + r.cache_write, r.output_tokens);
+        crate::live::ctx().add(&Totals {
+            fresh_in: r.input_tokens,
+            cache_read: r.cache_read,
+            cache_write: r.cache_write,
+            out: r.output_tokens,
+            usd: r.cost_usd,
+            ..Default::default()
+        });
         let mut s = self.st.lock().unwrap();
         s.fresh_in += r.input_tokens;
         s.cache_read += r.cache_read;
@@ -360,12 +423,96 @@ impl Daily {
     }
 }
 
+/// The jobs of one `run`, their number readable by the other books.
+struct Queue<J> {
+    q: Mutex<VecDeque<J>>,
+    n: Arc<AtomicUsize>,
+}
+
+impl<J> Queue<J> {
+    fn with<R>(&self, f: impl FnOnce(&mut VecDeque<J>) -> R) -> R {
+        let mut q = self.q.lock().unwrap();
+        let r = f(&mut q);
+        self.n.store(q.len(), Relaxed);
+        r
+    }
+    fn is_empty(&self) -> bool {
+        self.q.lock().unwrap().is_empty()
+    }
+}
+
+/// A `run` going on, as the other books see it.
+struct Running {
+    id: usize,
+    book: Arc<crate::live::Ctx>,
+    queued: Arc<AtomicUsize>,
+    images: bool,
+    lanes: Vec<String>,
+}
+
+impl Running {
+    /// It has a job waiting that this lane may take.
+    fn wants(&self, l: &Lane) -> bool {
+        self.queued.load(Relaxed) > 0 && !self.book.leaving() && (!self.images || l.reads_scans()) && self.lanes.contains(&l.name)
+    }
+}
+
+/// Takes the run off the list, also after a panic.
+struct Listed<'a>(&'a Pool, usize);
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        self.0.runs().retain(|r| r.id != self.1);
+    }
+}
+
 pub struct Pool {
-    pub lanes: Vec<Lane>,
+    /// Only grows (`join`); a `run` works with the lanes there when it started.
+    lanes: RwLock<Vec<Arc<Lane>>>,
     pub gate: Gate,
     stagger: Duration,
     daily: Mutex<Daily>,
-    active: AtomicUsize,
+    runs: Mutex<Vec<Running>>,
+    next_run: AtomicUsize,
+    /// Plan limits last asked for / last weighed.
+    polled: Mutex<(Option<Instant>, Option<Instant>)>,
+}
+
+/// The lane of an account; `Err` = cannot run here.
+fn make_lane(a: &AiCfg, cfg: &Config, work: &Path, max_procs: usize) -> Result<Lane> {
+    let cwd = work.join(".ai-trong").join(slug(&a.ten));
+    claude::ensure_dir(&cwd)?;
+    let cwd = std::fs::canonicalize(&cwd)?;
+    // AI on this PC (llama.cpp): start its server first.
+    if a.bat {
+        crate::local::ensure(a)?;
+    }
+    let agent = make_agent(a, cfg, cwd)?;
+    let slots = lane_cap(a, max_procs);
+    Ok(Lane {
+        name: a.ten.clone(),
+        agent,
+        slots,
+        rpm: a.moi_phut,
+        tpm: a.token_moi_phut,
+        per_day: a.moi_ngay,
+        max_chars: a.lo_toi_da,
+        on: AtomicBool::new(a.bat),
+        backup: AtomicBool::new(a.du_phong),
+        scan: AtomicBool::new(a.reads_scans()),
+        cap: AtomicUsize::new(slots),
+        auto: AtomicBool::new(a.song_song == 0),
+        scale: AtomicU32::new(1000),
+        left: Arc::new(AtomicU32::new(UNKNOWN)),
+        weight: AtomicU32::new(0),
+        account: config::account_id(a),
+        rest: Duration::from_secs(a.rest_secs()),
+        wait: cfg.dich.cho_han_muc,
+        probe: Duration::from_secs(a.nghi_giay.filter(|&n| n > 0).unwrap_or(cfg.dich.kiem_lai_phut.max(1) * 60)),
+        limits: hanmuc::Source::of(a),
+        est_mb: a.est_mb(),
+        st: Default::default(),
+    })
 }
 
 /// A lane from its config block; `Err` = cannot run here (not installed, no key).
@@ -381,6 +528,7 @@ pub fn make_agent(a: &AiCfg, cfg: &Config, cwd: PathBuf) -> Result<Agent> {
     ag.keep_api_key = cfg.dich.dung_api_key;
     ag.think = cfg.dich.suy_nghi;
     ag.schema = cfg.dich.khuon_json;
+    ag.home = config::login_folder(a);
     ag.cmd = a.lenh.clone();
     if let Some(var) = config::account_var(&a.loai).filter(|_| !a.tai_khoan.trim().is_empty()) {
         let dir = config::resolve_dir(&a.tai_khoan);
@@ -429,8 +577,12 @@ pub struct LaneRow {
     pub ok: u64,
     pub fails: u64,
     pub avg_s: f64,
-    pub tok_in: u64,
+    /// Read in full (new + written to the cache) / from the cache.
+    pub tok_new: u64,
+    pub tok_cache: u64,
     pub tok_out: u64,
+    /// Plan left (%), when the service tells.
+    pub left: Option<f64>,
     pub backup: bool,
     pub scan: bool,
 }
@@ -455,62 +607,163 @@ impl Pool {
         // Accounts turned off get a lane too (off), so that turning one on in
         // the settings screen while a run goes on lets it join at once.
         for a in &cfg.ai {
-            let cwd = work.join(".ai-trong").join(slug(&a.ten));
-            claude::ensure_dir(&cwd)?;
-            let cwd = std::fs::canonicalize(&cwd)?;
-            // AI on this PC (llama.cpp): start its server first.
-            if a.bat {
-                if let Err(e) = crate::local::ensure(a) {
-                    warn.push(format!("[{}] bỏ qua: {e:#}", a.ten));
-                    continue;
-                }
-            }
-            match make_agent(a, cfg, cwd) {
-                Ok(agent) => {
-                    let slots = lane_cap(a, gate.max_procs);
-                    lanes.push(Lane {
-                        name: a.ten.clone(),
-                        agent,
-                        slots,
-                        rpm: a.moi_phut,
-                        tpm: a.token_moi_phut,
-                        per_day: a.moi_ngay,
-                        max_chars: a.lo_toi_da,
-                        on: AtomicBool::new(a.bat),
-                        backup: AtomicBool::new(a.du_phong),
-                        scan: AtomicBool::new(a.reads_scans()),
-                        cap: AtomicUsize::new(slots),
-                        rest: Duration::from_secs(a.rest_secs()),
-                        wait: cfg.dich.cho_han_muc,
-                        probe: Duration::from_secs(a.nghi_giay.filter(|&n| n > 0).unwrap_or(cfg.dich.kiem_lai_phut.max(1) * 60)),
-                        limits: hanmuc::Source::of(a),
-                        est_mb: a.est_mb(),
-                        st: Default::default(),
-                    });
-                }
+            match make_lane(a, cfg, work, gate.max_procs) {
+                Ok(l) => lanes.push(l),
                 Err(e) if a.bat => warn.push(format!("[{}] bỏ qua: {e:#}", a.ten)),
                 Err(_) => {}
+            }
+        }
+        for (i, l) in lanes.iter().enumerate().filter(|(_, l)| l.is_on() && l.account.is_some()) {
+            if let Some(o) = lanes[..i].iter().find(|o| o.is_on() && o.account == l.account) {
+                warn.push(format!(
+                    "[{}] và [{}] đang đăng nhập CÙNG một tài khoản: dùng chung một hạn mức. Muốn thêm hạn mức, mở tab Tài khoản AI và đăng nhập \"{}\" bằng tài khoản khác.",
+                    o.name, l.name, l.name
+                ));
             }
         }
         if !lanes.iter().any(|l| l.is_on()) {
             bail!("không AI nào chạy được:\n  {}", warn.join("\n  "));
         }
         let daily = Daily::load(work.join("han-muc-ngay.json"));
-        Ok((
-            Pool {
-                lanes,
-                gate,
-                stagger: Duration::from_millis(cfg.may.gian_cach_khoi_dong_ms),
-                daily: Mutex::new(daily),
-                active: AtomicUsize::new(0),
-            },
-            warn,
-        ))
+        let pool = Pool::of(lanes, gate, Duration::from_millis(cfg.may.gian_cach_khoi_dong_ms), daily);
+        pool.weigh();
+        Ok((pool, warn))
+    }
+
+    fn of(lanes: Vec<Lane>, gate: Gate, stagger: Duration, daily: Daily) -> Pool {
+        Pool {
+            lanes: RwLock::new(lanes.into_iter().map(Arc::new).collect()),
+            gate,
+            stagger,
+            daily: Mutex::new(daily),
+            runs: Mutex::new(Vec::new()),
+            next_run: AtomicUsize::new(0),
+            polled: Mutex::new((None, None)),
+        }
+    }
+
+    pub fn lanes(&self) -> Vec<Arc<Lane>> {
+        self.lanes.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn runs(&self) -> std::sync::MutexGuard<'_, Vec<Running>> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open a lane for every account of `cfg` that has none yet (added after
+    /// the start). Returns what happened, for the log.
+    pub fn join(&self, cfg: &Config, work: &Path) -> Vec<String> {
+        let new = self.missing(cfg);
+        let mut said = Vec::new();
+        for a in cfg.ai.iter().filter(|a| new.contains(&a.ten)) {
+            match make_lane(a, cfg, work, self.gate.max_procs) {
+                Ok(l) => {
+                    self.lanes.write().unwrap_or_else(|e| e.into_inner()).push(Arc::new(l));
+                    self.polled.lock().unwrap().0 = None;
+                    said.push(format!("Thêm tài khoản {} vào lần chạy.", a.ten));
+                }
+                Err(e) => said.push(format!("Chưa thêm được tài khoản {}: {e:#}", a.ten)),
+            }
+        }
+        said
+    }
+
+    /// Ask the services now and then what is left of each plan (in the
+    /// background: no call waits for it), and share the work accordingly.
+    fn weigh(&self) {
+        let Ok(mut t) = self.polled.try_lock() else { return };
+        let lanes = self.lanes();
+        if t.0.is_none_or(|t| t.elapsed() >= POLL_EVERY) {
+            t.0 = Some(Instant::now());
+            // One question per login.
+            type Ask = (Option<String>, hanmuc::Source, Vec<(String, Arc<AtomicU32>)>);
+            let mut ask: Vec<Ask> = Vec::new();
+            for l in lanes.iter().filter(|l| l.is_on() && l.limits.login.is_some()) {
+                let to = (l.agent.model.clone(), l.left.clone());
+                match ask.iter_mut().find(|a| a.0.is_some() && a.0 == l.account) {
+                    Some(a) => a.2.push(to),
+                    None => ask.push((l.account.clone(), l.limits.clone(), vec![to])),
+                }
+            }
+            for (_, src, to) in ask {
+                std::thread::spawn(move || {
+                    // No answer: the last figure stands.
+                    let Some((w, _)) = hanmuc::windows(&src) else { return };
+                    for (model, left) in to {
+                        if let Some(p) = hanmuc::left(&w, &model) {
+                            left.store((p * 10.0) as u32, Relaxed);
+                        }
+                    }
+                });
+            }
+        }
+        if t.1.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        t.1 = Some(Instant::now());
+        let part: Vec<(&Arc<Lane>, Option<f64>)> = lanes
+            .iter()
+            .filter(|l| l.is_on() && !l.is_backup())
+            .map(|l| {
+                let same = lanes.iter().filter(|o| o.is_on() && !o.is_backup() && o.account == l.account).count();
+                let share = if l.account.is_some() { same.max(1) } else { 1 };
+                (l, l.plan_left().map(|p| p.max(1.0) / share as f64))
+            })
+            .collect();
+        let known: Vec<f64> = part.iter().filter_map(|p| p.1).collect();
+        if known.is_empty() {
+            return;
+        }
+        let mean = known.iter().sum::<f64>() / known.len() as f64;
+        for (l, w) in part {
+            let w = w.unwrap_or(mean);
+            l.weight.store(((w * 10.0) as u32).max(1), Relaxed);
+            l.scale.store(((w / mean).clamp(0.34, 1.5) * 1000.0) as u32, Relaxed);
+        }
+    }
+
+    /// Another account with more left for its load could start this call now.
+    fn fuller_is_free(&self, me: &Lane, lanes: &[Arc<Lane>], images: bool) -> bool {
+        let Some(mine) = me.load() else { return false };
+        lanes.iter().any(|l| {
+            l.name != me.name
+                && l.is_on()
+                && (!images || l.reads_scans())
+                && l.is_backup() == me.is_backup()
+                && l.load().is_some_and(|x| x < mine * 0.999)
+                && l.usable()
+                && l.st.lock().unwrap().active < l.cap()
+                && matches!(l.ready(self.used_today(l)), Ready::Go)
+        })
+    }
+
+    fn used_today(&self, l: &Lane) -> u64 {
+        self.daily.lock().unwrap().get(&l.name)
+    }
+
+    /// Every account turned on is out for the run (plan limit, repeated errors).
+    pub fn all_out(&self) -> bool {
+        self.lanes().iter().filter(|l| l.is_on()).all(|l| l.st.lock().unwrap().off.is_some())
+    }
+
+    /// An account could work right now but no book has a job for it.
+    pub fn hungry(&self) -> bool {
+        if crate::live::paused() || crate::live::draining() {
+            return false;
+        }
+        self.lanes().iter().any(|l| {
+            l.is_on()
+                && !l.is_backup()
+                && l.usable()
+                && l.st.lock().unwrap().active < l.cap()
+                && !self.runs().iter().any(|r| r.wants(l))
+                && matches!(l.ready(self.used_today(l)), Ready::Go)
+        })
     }
 
     /// Parallel calls the pool can make at most (for the batch size).
     pub fn width(&self, images: bool) -> usize {
-        let main: usize = self.lanes.iter().filter(|l| l.is_on() && !l.is_backup() && (!images || l.reads_scans())).map(|l| l.cap()).sum();
+        let main: usize = self.lanes().iter().filter(|l| l.is_on() && !l.is_backup() && (!images || l.reads_scans())).map(|l| l.cap()).sum();
         main.max(1).min(self.gate.max_procs)
     }
 
@@ -528,7 +781,7 @@ impl Pool {
     /// Each lane now, for the run screen.
     pub fn rows(&self) -> Vec<LaneRow> {
         let now = Instant::now();
-        self.lanes
+        self.lanes()
             .iter()
             .map(|l| {
                 let s = l.st.lock().unwrap();
@@ -557,8 +810,10 @@ impl Pool {
                     ok: s.ok,
                     fails: s.fails,
                     avg_s: if s.calls > 0 { s.ms as f64 / s.calls as f64 / 1000.0 } else { 0.0 },
-                    tok_in: s.tok_in,
+                    tok_new: s.fresh_in + s.cache_write,
+                    tok_cache: s.cache_read,
                     tok_out: s.tok_out,
+                    left: l.plan_left(),
                     backup: l.is_backup(),
                     scan: l.reads_scans(),
                 }
@@ -572,7 +827,7 @@ impl Pool {
     /// Returns what changed, for the log.
     pub fn apply(&self, cfg: &Config) -> Vec<String> {
         let mut said = Vec::new();
-        for l in &self.lanes {
+        for l in &self.lanes() {
             let a = cfg.ai.iter().find(|a| a.ten == l.name);
             let on = a.is_some_and(|a| a.bat);
             if on != l.is_on() {
@@ -604,8 +859,10 @@ impl Pool {
                 said.push(format!("[{}] dự phòng: {}", l.name, if a.du_phong { "có" } else { "không" }));
             }
             let cap = lane_cap(a, self.gate.max_procs.max(l.slots));
-            if cap != l.cap() {
+            let auto = a.song_song == 0;
+            if cap != l.cap.load(Relaxed) || auto != l.auto.load(Relaxed) {
                 l.cap.store(cap, Relaxed);
+                l.auto.store(auto, Relaxed);
                 said.push(format!("[{}] song song: {cap}", l.name));
             }
         }
@@ -615,12 +872,12 @@ impl Pool {
     /// Accounts turned on in `cfg` that this pool has no lane for (added
     /// after the run started): they join from the next book.
     pub fn missing(&self, cfg: &Config) -> Vec<String> {
-        cfg.ai.iter().filter(|a| a.bat && !self.lanes.iter().any(|l| l.name == a.ten)).map(|a| a.ten.clone()).collect()
+        cfg.ai.iter().filter(|a| a.bat && !self.lanes().iter().any(|l| l.name == a.ten)).map(|a| a.ten.clone()).collect()
     }
 
     pub fn describe(&self) -> String {
         let mut s = String::new();
-        for l in self.lanes.iter().filter(|l| l.is_on()) {
+        for l in self.lanes().iter().filter(|l| l.is_on()) {
             let mut lim = Vec::new();
             if l.rpm > 0 {
                 lim.push(format!("{}/phút", l.rpm));
@@ -646,20 +903,32 @@ impl Pool {
     /// the run was told to stop: `live::halt`). Calls already running always
     /// finish and are saved; a pause (`live::paused`) only holds new calls.
     pub fn run<J: Send>(&self, jobs: Vec<J>, images: bool, work: &(dyn Fn(&Lane, J) -> Step<J> + Sync)) -> bool {
-        let queue = Mutex::new(jobs.into_iter().collect::<VecDeque<J>>());
+        let lanes = self.lanes();
+        let book = crate::live::ctx();
+        let queue = Queue { n: Arc::new(AtomicUsize::new(jobs.len())), q: Mutex::new(jobs.into_iter().collect::<VecDeque<J>>()) };
         let inflight = AtomicUsize::new(0);
         let fits = |l: &Lane| l.is_on() && (!images || l.reads_scans());
-        if images && !self.lanes.iter().any(fits) {
+        if images && !lanes.iter().any(|l| fits(l)) {
             crate::live::say("Không AI nào đang bật đọc trang scan (doc_scan): bỏ qua phần này — bật trong tab Tài khoản AI rồi chạy lại.");
-            return queue.lock().unwrap().is_empty();
+            return queue.is_empty();
         }
+        let id = self.next_run.fetch_add(1, Relaxed);
+        self.runs().push(Running {
+            id,
+            book: book.clone(),
+            queued: queue.n.clone(),
+            images,
+            lanes: lanes.iter().map(|l| l.name.clone()).collect(),
+        });
+        let _listed = Listed(self, id);
+        self.weigh();
         // Every lane that could work is out for the run. No lane on at all
         // (the user turned them off) is a pause, not the end.
         let all_out = || {
-            let mut live = self.lanes.iter().filter(|l| fits(l)).peekable();
+            let mut live = lanes.iter().filter(|l| fits(l)).peekable();
             live.peek().is_some() && live.all(|l| l.st.lock().unwrap().off.is_some())
         };
-        let main_usable = || self.lanes.iter().any(|l| fits(l) && !l.is_backup() && l.usable());
+        let main_usable = || lanes.iter().any(|l| fits(l) && !l.is_backup() && l.usable());
         std::thread::scope(|sc| {
             // Slots open one by one, taking turns between lanes (claude 1,
             // codex 1, claude 2, codex 2…): opening every slot of the first
@@ -667,23 +936,25 @@ impl Pool {
             // Each lane also gets idle threads up to the machine's ceiling,
             // used when its parallel calls are raised (or it is turned on) live.
             let mut order: Vec<(usize, usize, Duration)> = Vec::new();
-            let mut opened = vec![0usize; self.lanes.len()];
-            let start: Vec<usize> = self.lanes.iter().map(|l| if l.is_on() { l.cap() } else { 0 }).collect();
+            let mut opened = vec![0usize; lanes.len()];
+            let start: Vec<usize> = lanes.iter().map(|l| if l.is_on() { l.cap() } else { 0 }).collect();
             for (k, &li) in slot_order(&start).iter().enumerate() {
                 order.push((li, opened[li], self.stagger * k as u32));
                 opened[li] += 1;
             }
-            for (li, l) in self.lanes.iter().enumerate() {
+            for (li, l) in lanes.iter().enumerate() {
                 for slot in opened[li]..self.gate.max_procs.max(l.slots).max(l.cap()) {
                     order.push((li, slot, Duration::ZERO));
                 }
             }
             for (li, slot, delay) in order {
-                let lane = &self.lanes[li];
+                let (lane, lanes, book) = (&*lanes[li], &lanes, book.clone());
                 let (queue, inflight) = (&queue, &inflight);
                 let (all_out, main_usable, fits) = (&all_out, &main_usable, &fits);
                 sc.spawn(move || {
-                    let finished = || queue.lock().unwrap().is_empty() && inflight.load(Relaxed) == 0;
+                    crate::live::enter(book.clone());
+                    let mut yields = 0;
+                    let finished = || queue.is_empty() && inflight.load(Relaxed) == 0;
                     // Ramp up: one more call every `stagger`, not a burst.
                     let t_end = Instant::now() + delay;
                     while Instant::now() < t_end {
@@ -701,47 +972,58 @@ impl Pool {
                             nap();
                             continue;
                         }
+                        self.weigh();
+                        // Nothing to take, or a book started earlier wants this lane.
+                        if queue.is_empty() || self.runs().iter().any(|r| r.book.seq < book.seq && r.wants(lane)) {
+                            nap();
+                            continue;
+                        }
                         if lane.is_backup() && main_usable() {
                             nap();
                             continue;
                         }
-                        let used = self.daily.lock().unwrap().get(&lane.name);
-                        match lane.ready(used) {
-                            Ready::Never => {
-                                nap();
-                                continue;
-                            }
-                            Ready::Wait => {
-                                nap();
-                                continue;
-                            }
-                            Ready::Go => {}
+                        if !matches!(lane.ready(self.used_today(lane)), Ready::Go) {
+                            nap();
+                            continue;
                         }
-                        let Some(_permit) = self.gate.try_start(lane.est_mb) else {
+                        if yields < YIELDS && self.fuller_is_free(lane, lanes, images) {
+                            yields += 1;
+                            nap();
+                            continue;
+                        }
+                        let Some(claim) = lane.claim() else {
                             nap();
                             continue;
                         };
-                        let Some(job) = queue.lock().unwrap().pop_front() else {
-                            drop(_permit);
+                        let Some(_permit) = self.gate.try_start(lane.est_mb) else {
+                            drop(claim);
                             nap();
                             continue;
                         };
                         inflight.fetch_add(1, Relaxed);
-                        self.active.fetch_add(1, Relaxed);
+                        let Some(job) = queue.with(|q| q.pop_front()) else {
+                            inflight.fetch_sub(1, Relaxed);
+                            drop(_permit);
+                            drop(claim);
+                            nap();
+                            continue;
+                        };
+                        yields = 0;
                         {
                             let mut s = lane.st.lock().unwrap();
                             s.starts.push_back(Instant::now());
-                            s.active += 1;
                             s.calls += 1;
                         }
                         self.daily.lock().unwrap().add(&lane.name);
                         let t0 = Instant::now();
                         let step = work(lane, job);
                         drop(_permit);
+                        drop(claim);
+                        let good = matches!(step, Step::Ok(_)) as u64;
+                        book.add(&Totals { calls: 1, ok: good, fails: 1 - good, ..Default::default() });
                         let mut wait_after = Duration::ZERO;
                         {
                             let mut s = lane.st.lock().unwrap();
-                            s.active -= 1;
                             s.ms += t0.elapsed().as_millis();
                             match &step {
                                 Step::Ok(_) => {
@@ -759,31 +1041,30 @@ impl Pool {
                             }
                         }
                         match step {
-                            Step::Ok(back) => queue.lock().unwrap().extend(back),
-                            Step::Fail(back, _) => queue.lock().unwrap().extend(back),
+                            Step::Ok(back) => queue.with(|q| q.extend(back)),
+                            Step::Fail(back, _) => queue.with(|q| q.extend(back)),
                             Step::Busy(j, m) => {
-                                queue.lock().unwrap().push_front(j);
+                                queue.with(|q| q.push_front(j));
                                 lane.rest_after(false, &m);
                             }
                             Step::Limit(j, m) => {
-                                queue.lock().unwrap().push_front(j);
+                                queue.with(|q| q.push_front(j));
                                 lane.rest_after(true, &m);
                             }
                         }
-                        self.active.fetch_sub(1, Relaxed);
                         inflight.fetch_sub(1, Relaxed);
                         std::thread::sleep(wait_after);
                     }
                 });
             }
         });
-        let left = queue.lock().unwrap().is_empty();
-        left
+        queue.is_empty()
     }
+
     /// Per-lane totals (for the log and the screen).
     pub fn totals(&self) -> Totals {
         let mut t = Totals::default();
-        for l in &self.lanes {
+        for l in &self.lanes() {
             let s = l.st.lock().unwrap();
             t.calls += s.calls;
             t.ok += s.ok;
@@ -798,7 +1079,7 @@ impl Pool {
     }
 
     pub fn report(&self) -> Vec<serde_json::Value> {
-        self.lanes
+        self.lanes()
             .iter()
             .map(|l| {
                 let s = l.st.lock().unwrap();
@@ -810,7 +1091,7 @@ impl Pool {
     }
 
     pub fn print_report(&self) {
-        for l in &self.lanes {
+        for l in &self.lanes() {
             let s = l.st.lock().unwrap();
             if s.calls == 0 && s.off.is_none() {
                 continue;
@@ -848,6 +1129,11 @@ mod tests {
             backup: AtomicBool::new(backup),
             scan: AtomicBool::new(true),
             cap: AtomicUsize::new(slots),
+            auto: AtomicBool::new(false),
+            scale: AtomicU32::new(1000),
+            left: Arc::new(AtomicU32::new(UNKNOWN)),
+            weight: AtomicU32::new(0),
+            account: None,
             rest: Duration::ZERO,
             wait: false,
             probe: Duration::from_secs(60),
@@ -861,13 +1147,8 @@ mod tests {
         let mut gate = Gate::new(90);
         gate.max_procs = 16;
         gate.gap = Duration::ZERO;
-        Pool {
-            lanes,
-            gate,
-            stagger: Duration::ZERO,
-            daily: Mutex::new(Daily { path: std::env::temp_dir().join("pdf2pdf-test-daily.json"), date: String::new(), counts: Default::default() }),
-            active: AtomicUsize::new(0),
-        }
+        let daily = Daily { path: std::env::temp_dir().join("pdf2pdf-test-daily.json"), date: String::new(), counts: Default::default() };
+        Pool::of(lanes, gate, Duration::ZERO, daily)
     }
 
     /// `live` flags are global: runs of these tests one at a time.
@@ -900,12 +1181,12 @@ mod tests {
         let mut cfg = Config::default();
         cfg.ai.push(AiCfg { ten: "a".into(), loai: "lenh".into(), bat: false, ..Default::default() });
         p.apply(&cfg);
-        assert!(!p.lanes[0].is_on());
-        p.lanes[0].st.lock().unwrap().off = Some("hết hạn mức".into());
+        assert!(!p.lanes()[0].is_on());
+        p.lanes()[0].st.lock().unwrap().off = Some("hết hạn mức".into());
         cfg.ai[0] = AiCfg { ten: "a".into(), loai: "lenh".into(), bat: true, song_song: 5, doc_scan: Some(false), du_phong: true, ..Default::default() };
         cfg.ai.push(AiCfg { ten: "moi".into(), loai: "claude".into(), bat: true, ..Default::default() });
         let said = p.apply(&cfg);
-        let l = &p.lanes[0];
+        let l = &p.lanes()[0];
         assert!(l.is_on() && l.cap() == 5 && !l.reads_scans() && l.is_backup(), "{said:?}");
         // Turned on again: back to work even after being out for the run.
         assert!(l.st.lock().unwrap().off.is_none());
@@ -939,18 +1220,88 @@ mod tests {
     }
 
     #[test]
+    fn an_account_with_more_left_works_more() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = pool(vec![lane("a", 4, false), lane("b", 4, false), lane("fixed", 4, false)]);
+        let ls = p.lanes();
+        for (l, left) in ls.iter().zip([200, 900, 550]) {
+            l.left.store(left, Relaxed);
+            l.auto.store(l.name != "fixed", Relaxed);
+        }
+        p.weigh();
+        assert_eq!((ls[0].cap(), ls[1].cap(), ls[2].cap()), (1, 6, 4));
+        let by = Mutex::new(BTreeMap::<String, u32>::new());
+        let ok = p.run((0..60).collect(), false, &|l: &Lane, _: u32| {
+            *by.lock().unwrap().entry(l.name.clone()).or_default() += 1;
+            std::thread::sleep(Duration::from_millis(400));
+            Step::Ok(vec![])
+        });
+        let by = by.into_inner().unwrap();
+        assert!(ok && by["b"] > 2 * by["a"], "{by:?}");
+        // Two lanes of one login share what is left of it.
+        let p = pool(vec![lane("a", 4, false), lane("b", 4, false), lane("c", 4, false)]);
+        let ls: Vec<Arc<Lane>> = [("a", "x"), ("b", "x"), ("c", "y")]
+            .iter()
+            .map(|(n, acc)| {
+                let mut l = lane(n, 4, false);
+                l.account = Some(acc.to_string());
+                l.left.store(800, Relaxed);
+                Arc::new(l)
+            })
+            .collect();
+        *p.lanes.write().unwrap() = ls.clone();
+        p.weigh();
+        let w: Vec<u32> = ls.iter().map(|l| l.weight.load(Relaxed)).collect();
+        assert_eq!(w, [400, 400, 800]);
+    }
+
+    #[test]
+    fn two_books_share_the_lanes_and_the_first_goes_first() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = pool(vec![lane("a", 3, false)]);
+        assert!(p.hungry(), "no book has a job");
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|sc| {
+            for (book, wait) in [("A.pdf", 0), ("B.pdf", 100)] {
+                let ctx = crate::live::Ctx::new(book, Path::new(""));
+                let (p, now, most, order) = (&p, &now, &most, &order);
+                sc.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    crate::live::enter(ctx.clone());
+                    let ok = p.run((0..12u32).collect(), false, &|_: &Lane, _| {
+                        most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+                        order.lock().unwrap().push(crate::live::ctx().name.clone());
+                        std::thread::sleep(Duration::from_millis(60));
+                        now.fetch_sub(1, Relaxed);
+                        Step::Ok(vec![])
+                    });
+                    assert!(ok);
+                    assert_eq!(ctx.totals().calls, 12, "each book counts its own calls");
+                });
+            }
+        });
+        assert!(most.load(Relaxed) <= 3, "the two books share one limit");
+        let order = order.into_inner().unwrap();
+        let last_a = order.iter().rposition(|b| b == "A.pdf").unwrap();
+        assert!(last_a < 14, "{order:?}");
+        assert!(p.runs().is_empty() && p.hungry());
+    }
+
+    #[test]
     fn all_lanes_out_stops_with_jobs_left() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let p = pool(vec![lane("a", 1, false), lane("b", 1, true)]);
+        assert!(!p.all_out());
         let ok = p.run((0..5).collect(), false, &|_: &Lane, j: u32| Step::Limit(j, "limit".into()));
-        assert!(!ok);
+        assert!(!ok && p.all_out());
     }
 
     #[test]
     fn a_waiting_lane_pauses_instead_of_stopping() {
         let mut l = lane("a", 1, false);
         l.wait = true;
-        l.limits = hanmuc::Source { kind: "gemini".into(), login: None };
+        l.limits = hanmuc::Source { kind: "gemini".into(), login: None, exe: None };
         l.rest_after(true, "quota exceeded, please retry in 2 hours");
         let s = l.st.lock().unwrap();
         assert!(s.off.is_none());

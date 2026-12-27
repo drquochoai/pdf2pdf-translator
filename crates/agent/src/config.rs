@@ -104,11 +104,14 @@ impl Default for Sach {
 pub struct May {
     pub phan_tram: u32,
     pub gian_cach_khoi_dong_ms: u64,
+    /// Books open at the same time at most: the next one starts when the AIs
+    /// would sit idle (the current one is being built). 1 = one after the other.
+    pub sach_cung_luc: usize,
 }
 
 impl Default for May {
     fn default() -> Self {
-        May { phan_tram: 90, gian_cach_khoi_dong_ms: 1500 }
+        May { phan_tram: 90, gian_cach_khoi_dong_ms: 1500, sach_cung_luc: 3 }
     }
 }
 
@@ -477,6 +480,22 @@ pub fn login_folder(a: &AiCfg) -> Option<PathBuf> {
         "gemini" => Some(own.unwrap_or_else(user_home).join(".gemini")),
         _ => None,
     }
+}
+
+/// Which account a CLI login belongs to (its id, never shown): two entries
+/// with the same id share one plan limit.
+pub fn account_id(a: &AiCfg) -> Option<String> {
+    let dir = login_folder(a)?;
+    let read = |p: PathBuf| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).ok()?).ok();
+    let id = match a.loai.as_str() {
+        "claude" => {
+            let f = if a.tai_khoan.trim().is_empty() { user_home().join(".claude.json") } else { dir.join(".claude.json") };
+            read(f)?["oauthAccount"]["accountUuid"].as_str()?.to_string()
+        }
+        "codex" => read(dir.join("auth.json"))?["tokens"]["account_id"].as_str()?.to_string(),
+        _ => return None,
+    };
+    Some(format!("{}|{id}", a.loai))
 }
 
 /// Logged in (CLI) / has its key (API), from the files only; `None` = cannot tell.

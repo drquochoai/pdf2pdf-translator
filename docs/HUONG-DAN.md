@@ -43,7 +43,7 @@ Windows: pdf2pdf tự tìm `claude.exe` thật nằm sau `claude.cmd` của npm;
 | | Lệnh | Model mặc định | Ghi chú |
 |---|---|---|---|
 | Claude | `--ai claude` (mặc định) | `haiku` | `--model sonnet` cho chất lượng cao hơn |
-| Codex | `--ai codex` | model mặc định của Codex | `--model <tên>` để đổi. System prompt thay hướng dẫn riêng của Codex, tắt tool shell: ~9k token khung/lần gọi (phần lớn đọc từ cache) |
+| Codex | `--ai codex` | model mặc định của Codex | `--model <tên>` để đổi. System prompt thay hướng dẫn riêng của Codex, tắt mọi tool (chế độ gọn, tự bỏ cài đặt mà bản Codex không biết): khung của Codex còn ~4k ký tự thay vì ~29k, và model không tự chạy script nhiều vòng trong một lần gọi |
 | Gemini | `--ai gemini` | model mặc định của Gemini CLI | **chưa chạy thử thật** (máy phát triển chưa cài) — báo lỗi kèm `nhat-ky.jsonl` nếu hỏng |
 
 Bản dịch của mỗi id ghi tên AI/model trong `ban-dich.json` (`"m": "haiku"`, `"codex-mac-dinh"`…). Đổi AI giữa
@@ -361,7 +361,8 @@ các dòng ghi chú). Mã thoát: 0 = dịch ngay, 3 = thoát.
 
 Khi dịch, cửa sổ chuyển sang màn hình chạy (không còn hàng trăm dòng tiến độ): sách đang dịch + thanh tiến độ
 (`Trang scan 409/600 (68%) · 14:20 · còn ~6:41`), bảng tài khoản AI (trạng thái, đang chạy / tối đa, số lần gọi,
-lỗi, token), danh sách sách và nhật ký. Phím:
+lỗi, **Còn** = % hạn mức gói còn lại, **Vào mới** = token đọc thật, **Cache** = token đọc lại từ cache — rẻ hơn
+nhiều, **Ra**), danh sách sách và nhật ký. Phím:
 
 | Phím | Việc |
 |---|---|
@@ -380,6 +381,11 @@ Sửa cài đặt khi đang dịch (cửa sổ `C`, hoặc DICH-SACH.bat mở th
 - Không phải cửa sổ console (chuyển ra file): không có màn hình, một dòng tiến độ mỗi phút. `PDF2PDF_MAN_HINH=0`
   = tắt màn hình, dùng một dòng tiến độ ghi đè tại chỗ.
 
+**Dịch gối đầu.** Khi AI rảnh (sách đang dựng PDF, đang chờ vài lượt cuối) mà máy còn sức (CPU và ~2 GB RAM trong
+`phan_tram`), sách sau được dịch luôn. Sách mở trước luôn được AI phục vụ trước. Số sách mở cùng lúc tối đa:
+`[may] sach_cung_luc` (mặc định 3; 1 = từng cuốn một). Hai dự án chọn tài khoản AI khác nhau thì không gối nhau.
+Một sách chưa xong vì lý do riêng (ví dụ có trang scan mà không AI nào đọc scan) không làm dừng các sách khác.
+
 ### 9.1 File `cau-hinh.toml` — mỗi dự án một file
 
 Một **dự án** = một thư mục sách. File cài đặt nằm ngay trong đó: `sach/cau-hinh.toml`. Mẫu có giải thích
@@ -388,7 +394,7 @@ từng dòng: [`cau-hinh.mau.toml`](../cau-hinh.mau.toml). File gồm 3 phần (
 | Phần | Nội dung |
 |---|---|
 | `[sach]` | file nào (`tep`), trang nào (`trang`), ngôn ngữ, chữ trong hình, trang scan, viết gọn, song ngữ, từ điển |
-| `[may]` | `phan_tram` — cả máy (gồm chương trình chạy nền) được dùng tối đa bao nhiêu % CPU/RAM (mặc định **90**); khoảng cách khởi động |
+| `[may]` | `phan_tram` — cả máy (gồm chương trình chạy nền) được dùng tối đa bao nhiêu % CPU/RAM (mặc định **90**); khoảng cách khởi động; `sach_cung_luc` — dịch gối đầu |
 | `[dich]` | cỡ lô, tự chia lô nhỏ khi ít trang, giới hạn giây, suy nghĩ, khuôn JSON |
 | `tai-khoan.toml`: `[[ai]]` | mỗi khối một tài khoản AI: loại, model, song song, giới hạn/phút/ngày, dự phòng… (dùng chung) |
 
@@ -423,13 +429,17 @@ lô 1..N  ──►  ├─ codex  × 4 ─┤  ──► ban-dich.json (mỗi i
 ```
 
 - Mọi AI đang bật lấy lô từ **một hàng đợi chung**: AI nhanh tự làm nhiều hơn, không cần chia trang bằng tay.
+- **Tài khoản còn nhiều hạn mức làm nhiều hơn**: 5 phút một lần, máy hỏi hạn mức Claude / Codex (không tốn token);
+  số song song tự động (`song_song = 0`) co giãn 0,34–1,5 lần theo phần còn lại, và lượt mới ưu tiên tài khoản còn
+  nhiều. Ghi số cụ thể ở `song_song` thì số đó giữ nguyên. Hai mục đăng nhập cùng một tài khoản = chung một hạn mức
+  (máy báo lúc bắt đầu).
 - Mỗi AI có giới hạn riêng: `song_song`, `moi_phut`, `token_moi_phut`, `moi_ngay` (nhớ qua các lần chạy trong
   `work/han-muc-ngay.json`), `lo_toi_da` (lô to hơn được cắt, phần còn lại trả về hàng đợi).
 - **Quá tải / gọi nhanh quá** (HTTP 429, "rate limit", "overloaded"): AI đó nghỉ 20 s, 40 s, 80 s… (tối đa 5 phút),
   lô trả về hàng đợi cho AI khác. 6 lần liên tiếp → ngừng AI đó.
 - **Hết hạn mức** (usage limit, quota): `[dich] cho_han_muc = true` (mặc định) → AI đó **chờ tới giờ hạn mức hồi**
   rồi dịch tiếp, không ngừng. Giờ hồi: Claude hỏi thẳng hạn mức tài khoản (5 giờ / tuần, cùng số liệu `/usage`);
-  Codex đọc `rate_limits` trong nhật ký phiên Codex; còn lại đọc câu báo lỗi ("try again in 2h", "resets 3am",
+  Codex hỏi qua `codex app-server` (không được thì đọc nhật ký phiên Codex); còn lại đọc câu báo lỗi ("try again in 2h", "resets 3am",
   mốc giờ unix…); không rõ → thử lại sau `nghi_giay` giây (nếu > 0) hoặc `kiem_lai_phut` (mặc định 30) phút.
   `moi_ngay` hết → chờ sang ngày mới. Chưa đăng nhập / sai khóa → ngừng AI đó (chờ cũng vô ích).
   `cho_han_muc = false` → kiểu cũ: `nghi_giay = 0` ngừng AI đó; `nghi_giay = 60` nghỉ 60, 120, 240 s, 3 lần thì ngừng.
@@ -485,7 +495,7 @@ AI chạy trên mạng; trên máy mỗi lần gọi là một tiến trình CLI
 vài trăm MB; Codex ~150 MB; API qua `curl` ~20 MB). Trước **mỗi** lần mở thêm, pdf2pdf đo RAM đang dùng + phần
 vừa mở chưa kịp hiện, và tải CPU (cộng thêm ~1 luồng cho mỗi AI vừa mở); **cả máy** chạm `phan_tram` thì đợi.
 `phan_tram` tính cả chương trình đang chạy nền: nền đã 30 %, đặt 90 → dịch chỉ dùng thêm 60 %.
-Số tiến trình tối đa = số luồng CPU × (`phan_tram` − CPU nền lúc bắt đầu).
+Số tiến trình tối đa = số luồng CPU × `phan_tram`; tải nền được đo lại trước mỗi lần mở.
 Luôn cho ít nhất một lần gọi chạy (không bao giờ kẹt). Dòng đầu khi chạy in con số đo được, ví dụ:
 `Máy: 24 luồng CPU (nền đang dùng 30%), RAM 59.6 GB, nền đang dùng 24.6 GB. Cả máy tối đa 90% → phần cho dịch: CPU 60%, RAM 29.0 GB; tối đa 14 tiến trình AI cùng lúc.`
 

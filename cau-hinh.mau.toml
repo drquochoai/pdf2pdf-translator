@@ -83,6 +83,10 @@ phan_tram = 90
 # không thấy một loạt yêu cầu ập tới cùng lúc (tránh bị coi là bất thường).
 gian_cach_khoi_dong_ms = 1500
 
+# Dịch gối đầu: khi sách đang làm không còn việc cho AI (đang dựng PDF, chờ vài lượt cuối) mà
+# máy còn sức, sách sau được dịch luôn. Đây là số sách mở cùng lúc tối đa. 1 = xong cuốn này mới sang cuốn sau.
+sach_cung_luc = 3
+
 
 # ----------------------------------------------------------------------------
 [dich]

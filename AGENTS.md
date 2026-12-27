@@ -27,7 +27,7 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 7. Gọi CLI như một ống dịch: 1 lượt, không tool, không lưu phiên, tắt suy nghĩ, chạy trong thư mục rỗng.
    Claude: `--tools ""`, `--setting-sources ""`, `--strict-mcp-config`, `CLAUDE_CODE_DISABLE_THINKING=1`…
    Codex: `exec --json --ephemeral --ignore-user-config --ignore-rules -s read-only`,
-   `model_instructions_file`, `features.shell_tool=false`. Gemini: `-p … --output-format json`,
+   `model_instructions_file`, `features.shell_tool=false`, `claude::CODEX_LEAN` + `model_catalog_json` (bỏ hết tool). Gemini: `-p … --output-format json`,
    `GEMINI_SYSTEM_MD`. Không để AI tự đọc file hay gọi tool (ảnh scan được đính kèm, không phải AI tự mở).
 
 ## Bố cục
@@ -55,7 +55,7 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
   thư mục sách kiểu cũ thành dự án (một lần). `pdf2pdf du-an [tao|them|xem|chay]`; `run_projects` chạy nhiều dự án
   một hàng đợi AI; sau lần chạy ghi `<home>/lan-chay-cuoi.json` (có `du_an` + `khoa` từng sách, cho menu của .bat).
 - `crates/agent/src/hanmuc.rs` — hạn mức + giờ hồi: Claude (`/api/oauth/usage`, token OAuth đi qua stdin của curl),
-  Codex (`rate_limits` trong `sessions/*.jsonl`), đọc giờ hồi từ câu báo lỗi; `pdf2pdf han-muc`. `pool` dùng để
+  Codex (`codex app-server`, dự phòng `rate_limits` trong `sessions/*.jsonl`), đọc giờ hồi từ câu báo lỗi; `pdf2pdf han-muc`. `pool` dùng để
   chờ tới giờ hồi khi `cho_han_muc`.
 - `crates/agent/src/kho.rs` — kho sách: tiến trình mỗi sách ở `<kho>/sach/<băm16>/` (theo nội dung, đổi tên / dời
   file vẫn nhận ra), `sach.json`, `.ma-bam.json` (`Hashes`), nhiều kho (`<home>/kho.toml`, `pdf2pdf kho`), dời kho,
@@ -63,10 +63,11 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
   thư mục đó là một kho riêng (test). Thiết kế dự án / đóng gói / dịch lại: `docs/THIET-KE-DU-AN.md`.
 - `crates/agent/src/live.rs` — lần chạy đang diễn ra: `say!` (thay `eprintln!`; màn hình chạy → bảng nhật ký,
   console thường → xóa dòng tiến độ trước), dòng tiến độ ghi đè tại chỗ (`tick`), màn hình chạy ratatui trên stderr
-  (P tạm dừng, S / Ctrl+C dừng êm, X bỏ sách, C mở cài đặt), `Watcher` đọc lại cài đặt → `Pool::apply`, khóa
+  (`Ctx` = một sách đang làm: tiến độ, bỏ sách, token; luồng nào của sách nào: `enter` / `ctx`; P tạm dừng, S / Ctrl+C dừng êm, X bỏ sách, C mở cài đặt), `Watcher` đọc lại cài đặt → `Pool::apply`, khóa
   `da-dich/.dang-chay.json`. `pool::run` chỉ xét `halt` / `paused` trước khi lấy việc: lượt đã gửi luôn được chờ về.
 - `crates/agent/src/pool.rs` — nhiều AI ("làn") dịch song song từ một hàng đợi chung; giới hạn từng làn
-  (song song, /phút, token/phút, /ngày, lô tối đa, dự phòng); quá tải → nghỉ ngắn, hết hạn mức → nghỉ/ngừng làn.
+  (song song, /phút, token/phút, /ngày, lô tối đa, dự phòng); `weigh` = chia việc theo hạn mức còn lại; nhiều sách
+  chạy `run` cùng lúc, sách mở trước được trước, `hungry` → `main::run_projects` mở sách sau (`[may] sach_cung_luc`); quá tải → nghỉ ngắn, hết hạn mức → nghỉ/ngừng làn.
 - `crates/agent/src/sys.rs` — đo CPU/RAM; `Gate` giữ mọi tiến trình AI trong `phan_tram` sức máy.
 - `crates/agent/src/local.rs` — AI trên máy (llama.cpp): tài khoản `api` có `khoi_dong` → `Pool::build` tự mở
   `llama-server` (cửa sổ riêng, `-hf {model}` tự tải; `.gguf` có sẵn → `-m`) và chờ `GET /models` = 200.
