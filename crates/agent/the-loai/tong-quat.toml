@@ -1,0 +1,25 @@
+ten = "Tổng quát"
+mo_ta = "Sách bất kỳ, chưa rõ thể loại: giữ đúng giọng của bản gốc"
+vai = "a senior translator and editor who publishes books of every kind"
+loai_sach = "a book"
+giong = "a skilled {target} author would: the tone and register of the original (formal stays formal, light stays light), natural {target} sentence order, the terms {target} readers of this subject expect"
+giu_y = "meaning: every fact, number, name, condition, nuance and level of certainty"
+linh_vuc = "original"
+giu_nguyen = "numbers, units, dates, amounts, names of people and organisations, abbreviations, citation markers (superscript numbers glued to a word, [12]), figure/table references, formulas, code, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Viết như người Việt viết sách, không bám cấu trúc câu của bản gốc: câu dài thì tách, ưu tiên câu chủ động; hạn chế "được… bởi…", "nó", "một", "các", "việc", "sự" khi không cần.
+2. Giữ giọng của bản gốc: trang trọng, thân mật, hài hước hay khách quan đều theo tác giả.
+3. Thuật ngữ dùng từ quen dùng của ngành trong tiếng Việt; một khái niệm dịch một cách thống nhất cả cuốn.
+4. Tên người, tên tổ chức, tên thương mại giữ nguyên; địa danh có tên Việt quen dùng thì dùng tên Việt (China → Trung Quốc, Germany → Đức).
+5. Mức độ chắc chắn đúng sắc thái: must → phải; should → nên; may / can → có thể.
+6. Số, đơn vị, ngày tháng giữ đúng. Bản gốc viết số bằng chữ thì dịch bằng chữ, viết bằng chữ số thì giữ chữ số.
+7. Tiêu đề viết hoa chữ cái đầu như câu thường; bản gốc in hoa toàn bộ thì in hoa toàn bộ. Chapter/Part/Section/Figure/Table → Chương/Phần/Mục/Hình/Bảng, giữ số.
+8. Không thêm lời người dịch, không giải thích thêm.
+'''
+vi_du = '''
+- "The committee met three times that year." → "Năm đó, ủy ban họp ba lần."
+- "It is often said that history repeats itself." → "Người ta thường nói lịch sử lặp lại."
+- "CHAPTER TWO" → "CHƯƠNG HAI"
+'''

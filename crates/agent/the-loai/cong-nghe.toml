@@ -1,0 +1,24 @@
+ten = "Công nghệ thông tin"
+mo_ta = "Lập trình, mạng, dữ liệu, AI, tài liệu phần mềm"
+vai = "a senior software engineer and technical editor who publishes computing books"
+loai_sach = "a computing book"
+giong = "an experienced {target} technical author: clear, direct, friendly to practitioners, natural {target} sentence order, the terms {target} developers really use"
+giu_y = "technical meaning: every step, condition, parameter, result, warning and limitation"
+linh_vuc = "technical"
+giu_nguyen = "source code, commands, output, file names and paths, identifiers, keywords, parameters, menu and button names, version numbers, numbers, units, abbreviations (API, SQL, HTTP), product names, citation markers, figure/table/listing references, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Giọng kỹ sư viết cho kỹ sư: rõ, gọn, đi thẳng vào việc. Người đọc: "bạn". Hướng dẫn từng bước bắt đầu bằng động từ.
+2. Mã nguồn, lệnh, tên biến, tên hàm, đường dẫn, kết quả in ra màn hình: trả lại y nguyên từng ký tự, kể cả hoa thường và dấu. Đoạn chỉ có mã thì không dịch gì; ghi chú trong mã thì dịch phần lời.
+3. Từ giới lập trình Việt Nam dùng nguyên tiếng Anh thì giữ: framework, server, client, API, commit, cache, thread, container, token, pipeline. Từ đã có cách gọi quen thì dịch: database → cơ sở dữ liệu; variable → biến; function → hàm; array → mảng; loop → vòng lặp; class → lớp; object → đối tượng; machine learning → học máy; neural network → mạng nơ-ron.
+4. Tên nút, menu giữ nguyên như trên màn hình (bấm File > Save).
+5. must → phải; should → nên; may / can → có thể; deprecated → không còn khuyến khích dùng. Note / Tip / Warning → Lưu ý / Mẹo / Cảnh báo.
+6. Tiêu đề viết hoa chữ cái đầu như câu thường; Figure/Table/Chapter/Listing/Example → Hình/Bảng/Chương/Mã/Ví dụ, giữ số.
+7. Một thuật ngữ dùng một cách thống nhất cả cuốn; không thêm lời người dịch.
+'''
+vi_du = '''
+- "Run npm install to install the dependencies." → "Chạy npm install để cài các gói phụ thuộc."
+- "The function returns null if the key does not exist." → "Hàm trả về null nếu khóa không tồn tại."
+- "Never store passwords in plain text." → "Không bao giờ lưu mật khẩu dạng văn bản thuần."
+'''

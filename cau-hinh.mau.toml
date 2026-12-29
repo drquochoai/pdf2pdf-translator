@@ -41,6 +41,21 @@ chi_xuat_trang_chon = true
 # Ngôn ngữ đích: "vi" = tiếng Việt.
 ngon_ngu = "vi"
 
+# Thể loại sách: quyết định văn phong, xưng hô, thuật ngữ. Có sẵn:
+#   "y-khoa"  "van-hoc" (truyện, tiểu thuyết)  "thieu-nhi"  "luat"  "kinh-te"  "khoa-hoc"
+#   "cong-nghe"  "xa-hoi" (lịch sử, triết học)  "ky-nang"  "tong-quat" (sách bất kỳ)
+# Tự tạo thể loại riêng: màn hình cài đặt, tab 2, dòng "Thể loại sách".
+# Mỗi thể loại giữ bản dịch riêng: đổi thể loại = dịch lại từ đầu, đổi về thì bản cũ vẫn còn.
+the_loai = "y-khoa"
+
+# Ghi chú riêng cho dự án này, AI đọc ở mọi lần gọi (tối đa 4000 ký tự): xưng hô, tên nhân vật,
+# từ muốn dùng… Nhiều dòng thì đặt giữa ba dấu nháy. Ví dụ cho truyện:
+#   ghi_chu = """
+#   Người kể gọi Tom là "cậu". Tom – Lan: cậu – tớ. Tom – bà Mary: cháu – bà.
+#   Giữ nguyên tên người. "the Order" → "Hội".
+#   """
+ghi_chu = ""
+
 # Dịch cả chữ nằm trong hình (nhãn, chú thích nhỏ trong hình vẽ).
 chu_trong_hinh = false
 

@@ -401,7 +401,7 @@ pub fn stats(p: &Project, hashes: &crate::kho::Hashes) -> Stats {
             }
         }
         s.pages += hashes.pages(&b.path).unwrap_or(0);
-        let prog = crate::work_dir_of(work, &b.path, &|q| hashes.get(q)).and_then(|d| crate::progress_of(&d, &b.path, cfg.sach.chu_trong_hinh));
+        let prog = crate::work_dir_of(work, &b.path, &|q| hashes.get(q)).and_then(|d| crate::progress_of(&d, &b.path, cfg.sach.chu_trong_hinh, &cfg.sach.the_loai));
         match prog {
             Some(g) if g.xong => {
                 s.done += 1;

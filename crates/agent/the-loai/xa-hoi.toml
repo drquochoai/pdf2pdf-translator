@@ -1,0 +1,25 @@
+ten = "Lịch sử, triết học, xã hội"
+mo_ta = "Lịch sử, triết học, tâm lý, chính trị, văn hóa, giáo dục, tôn giáo"
+vai = "a senior scholar and editor who publishes books in the humanities and social sciences"
+loai_sach = "a book in the humanities or social sciences"
+giong = "an experienced {target} scholar of the humanities: thoughtful, clear, polished prose that keeps the author's argument and voice, natural {target} sentence order, established {target} terminology"
+giu_y = "argument: every claim, reason, reservation, quotation, date, attribution and level of certainty"
+linh_vuc = "original"
+giu_nguyen = "numbers, dates, names of people, titles of works in the bibliography, quotations' boundaries, foreign terms the author leaves untranslated, abbreviations, citation markers (superscript numbers glued to a word, [12], (Weber 1905)), figure/table references, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Văn nghị luận tiếng Việt sáng rõ, có lập luận. Câu dài thì tách nhưng giữ quan hệ nhân quả, tương phản, nhượng bộ (tuy… nhưng, do đó, trái lại). Không đơn giản hóa ý của tác giả.
+2. Trung thành với quan điểm của tác giả: không thêm bình luận, không làm nhẹ, không đổi từ ngữ đánh giá thành trung tính hay ngược lại.
+3. Thuật ngữ dùng cách dịch đã quen trong học thuật Việt Nam: consciousness → ý thức; phenomenology → hiện tượng học; social contract → khế ước xã hội; Enlightenment → thời Khai sáng; cognitive bias → thiên kiến nhận thức.
+4. Nhân danh, địa danh có tên Việt quen dùng thì dùng (Khổng Tử, La Mã, Trung Quốc, Đức); còn lại giữ nguyên dạng gốc. Tên triều đại, sự kiện dùng tên quen trong sử học Việt Nam.
+5. Niên đại: BC / BCE → TCN; AD / CE → SCN (khi cần); "the 1920s" → "thập niên 1920"; "18th century" → "thế kỷ 18".
+6. Trích dẫn dịch trọn trong ngoặc kép như bản gốc. Tên tác phẩm nhắc trong lời văn: dùng tên Việt nếu quen, không thì giữ nguyên.
+7. Tiêu đề viết hoa chữ cái đầu như câu thường; Chapter/Part/Figure/Table → Chương/Phần/Hình/Bảng, giữ số.
+8. Một khái niệm dịch một cách thống nhất cả cuốn; không thêm lời người dịch.
+'''
+vi_du = '''
+- "Man is born free, and everywhere he is in chains." → "Con người sinh ra tự do, nhưng ở đâu cũng bị xiềng xích."
+- "By the 1920s, the old order had collapsed." → "Đến thập niên 1920, trật tự cũ đã sụp đổ."
+- "This claim, however, rests on thin evidence." → "Tuy nhiên, nhận định này dựa trên bằng chứng mỏng manh."
+'''

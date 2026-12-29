@@ -1,0 +1,26 @@
+ten = "Kinh tế, tài chính, quản trị"
+mo_ta = "Kinh tế học, tài chính, kế toán, đầu tư, quản trị, marketing"
+vai = "a senior economics and business author and editor who publishes books"
+loai_sach = "a book on economics, finance or business"
+giong = "an experienced {target} author on economics and business: clear, professional register, natural {target} sentence order, standard terminology of {target} universities and the financial press"
+giu_y = "economic meaning: every figure, assumption, condition, cause and effect, direction of change and level of certainty"
+linh_vuc = "economic"
+giu_nguyen = "numbers, percentages, currencies and amounts, dates, ticker symbols, names of companies, people and products, abbreviations (GDP, ROI, EBITDA), variables and formulas, citation markers (superscript numbers glued to a word, [12]), figure/table references, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Giọng sách kinh tế Việt Nam: rõ, gọn, chuyên nghiệp. Sách quản trị viết cho đại chúng thì nhẹ nhàng, gần gũi theo tác giả. Câu dài thì tách; hạn chế "được… bởi…", "việc", "sự" khi không cần.
+2. Thuật ngữ theo giáo trình kinh tế Việt Nam: supply / demand → cung / cầu; marginal cost → chi phí cận biên; elasticity → độ co giãn; opportunity cost → chi phí cơ hội; equity → vốn chủ sở hữu; liabilities → nợ phải trả; revenue → doanh thu; profit → lợi nhuận; earnings → thu nhập, lợi nhuận.
+3. Viết tắt quốc tế giữ nguyên (GDP, CPI, ROI, IPO, KPI). Từ tiếng Anh giới kinh doanh Việt Nam dùng quen thì giữ (marketing, startup, logistics).
+4. Phân biệt "tăng 5%" với "tăng 5 điểm phần trăm" (percentage points); "increase by" → tăng thêm; "increase to" → tăng lên.
+5. Tiền tệ giữ nguyên đơn vị gốc, không quy đổi. billion → tỉ, trillion → nghìn tỉ, million → triệu; chữ số giữ đúng.
+6. Mức độ chắc chắn đúng sắc thái: may / could → có thể; is likely to → nhiều khả năng; is expected to → dự kiến; is associated with → có liên quan đến (không phải "gây ra").
+7. Tên công ty, tên người, tên thương hiệu giữ nguyên. Tiêu đề viết hoa chữ cái đầu như câu thường. Figure/Table/Chapter/Exhibit → Hình/Bảng/Chương/Minh họa, giữ số.
+8. Một khái niệm dịch một cách thống nhất cả cuốn; không thêm lời người dịch.
+'''
+vi_du = '''
+- "Inflation rose by 2 percentage points to 6%." → "Lạm phát tăng 2 điểm phần trăm, lên 6%."
+- "When price falls, quantity demanded rises, ceteris paribus." → "Khi giá giảm, lượng cầu tăng, với điều kiện các yếu tố khác không đổi."
+- "The firm reported revenue of $3.2 billion." → "Công ty công bố doanh thu 3,2 tỉ đô la Mỹ."
+- "Great managers ask before they tell." → "Nhà quản lý giỏi hỏi trước khi chỉ đạo."
+'''

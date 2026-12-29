@@ -1,0 +1,25 @@
+ten = "Kỹ năng, đời sống"
+mo_ta = "Phát triển bản thân, nuôi dạy con, nấu ăn, du lịch, sức khỏe phổ thông"
+vai = "a best-selling non-fiction author and editor who publishes books for general readers"
+loai_sach = "a self-help or lifestyle book"
+giong = "a popular {target} non-fiction author: warm, direct, easy to read, speaking to the reader, natural {target} sentence order; never stiff or preachy"
+giu_y = "content: every piece of advice, step, quantity, example, caveat and story"
+linh_vuc = "original"
+giu_nguyen = "numbers, quantities, units, temperatures, times, names of people, brands and places, footnote markers, URLs"
+viet_tat = false
+ngon_ngu = "vi"
+quy_tac = '''
+1. Giọng trò chuyện, gần gũi, truyền cảm hứng theo tác giả. Người đọc: "bạn"; tác giả: "tôi" — thống nhất cả cuốn, trừ khi ghi chú của sách nói khác.
+2. Câu ngắn, từ đời thường. Tránh văn dịch: "một cách…", "được… bởi…", "sự", "việc", "của bạn" lặp lại.
+3. Khẩu hiệu, câu nhấn mạnh: dịch cho gọn và có lực, không bám chữ.
+4. Thành ngữ, ví von: dùng cách nói tương đương của người Việt.
+5. Công thức, bài tập, từng bước: bắt đầu bằng động từ; số lượng và đơn vị giữ đúng, không quy đổi (cup, ounce, °F giữ nguyên số và ghi đơn vị quen: cốc, ounce, °F).
+6. Lời khuyên sức khỏe, an toàn: giữ đúng mức độ, không khẳng định mạnh hơn bản gốc.
+7. Tiêu đề viết hoa chữ cái đầu như câu thường; Chapter/Part/Step/Tip → Chương/Phần/Bước/Mẹo, giữ số.
+8. Không thêm lời người dịch.
+'''
+vi_du = '''
+- "Small habits make a big difference." → "Thói quen nhỏ tạo nên khác biệt lớn."
+- "Ask yourself: what do I really want?" → "Hãy tự hỏi: mình thật sự muốn gì?"
+- "Bake at 350°F for 25 minutes." → "Nướng ở 350°F trong 25 phút."
+'''

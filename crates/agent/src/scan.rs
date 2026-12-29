@@ -52,7 +52,7 @@ pub fn load(path: &Path) -> ScanSource {
         .unwrap_or_default()
 }
 
-const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 9] = [
     "heading",
     "paragraph",
     "list_item",
@@ -63,23 +63,6 @@ const KINDS: [&str; 9] = [
     "header_footer",
     "reference",
 ];
-
-pub fn system_prompt(lang: &str) -> String {
-    format!(
-        "Bạn nhận ảnh một trang sách y khoa được scan. Đọc MỌI khối chữ trên trang và dịch sang ngôn ngữ \"{lang}\".\n\
-Trả về đúng một JSON, không giải thích:\n\
-{{\"blocks\":[{{\"bbox\":[x0,y0,x1,y1],\"kind\":\"paragraph\",\"align\":\"justify\",\"bold\":false,\"sans\":false,\"size\":10,\"lines\":3,\"src\":\"chữ gốc\",\"dich\":\"bản dịch\"}}]}}\n\
-Quy tắc:\n\
-- bbox: khung bao SÁT phần chữ của khối, tính bằng phần nghìn chiều rộng (x) và chiều cao (y) của ảnh, gốc ở góc trên bên trái (0-1000).\n\
-- kind: một trong {kinds}.\n\
-- align: left, right, center hoặc justify. bold: chữ đậm. sans: true nếu chữ không chân (kiểu Arial/Helvetica), false nếu có chân (kiểu Times). size: cỡ chữ ước tính bằng point (trang thật có kích thước ghi trong yêu cầu). lines: số dòng của khối trong ảnh.\n\
-- Một đoạn văn là một khối; dòng cuối của đoạn thuộc đoạn đó. Không gộp hai cột, không gộp tiêu đề với đoạn văn. Mỗi ô bảng là một khối table_cell.\n\
-- Chữ nằm trong ảnh chụp hoặc hình vẽ: chỉ đọc nhãn rõ ràng (kind figure_text). Không đọc vết bẩn, số trang lặp, chữ bị cắt.\n\
-- Giữ nguyên mọi số liệu, đơn vị, liều, tên thuốc, tên riêng, trích dẫn [1], ký hiệu.\n\
-- Bản dịch tự nhiên, thuật ngữ y khoa chuẩn, dài gần bằng bản gốc.",
-        kinds = KINDS.join(", ")
-    )
-}
 
 /// Parse the model's answer into blocks with ids `page.s1`, `page.s2`… and
 /// their translations. Boxes are clamped and sorted top to bottom.
@@ -197,7 +180,7 @@ pub type PageRead = (ScanPage, Vec<(String, String)>, crate::claude::Reply);
 /// Ask the AI about one page. Returns the raw answer too (kept for checking).
 pub fn read_page(
     agent: &Agent,
-    lang: &str,
+    system: &str,
     page: usize,
     png: &Path,
     w: f32,
@@ -207,7 +190,7 @@ pub fn read_page(
         "Trang {page} của sách, kích thước thật {w:.0} × {h:.0} pt. Đọc và dịch mọi khối chữ trong ảnh đính kèm, trả JSON như đã dặn."
     );
     let schema = json!({"type": "object", "properties": {"blocks": {"type": "array"}}, "required": ["blocks"]});
-    let r = agent.ask(&system_prompt(lang), &user, &schema, &[png.to_path_buf()])?;
+    let r = agent.ask(system, &user, &schema, &[png.to_path_buf()])?;
     let (blocks, tr) = parse_answer(page, &r.map);
     Ok((
         ScanPage {

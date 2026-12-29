@@ -65,7 +65,8 @@ Bấm **F6** để kiểm tra, **F5** để dịch.
 **Ngôn ngữ đích** hiện hỗ trợ chữ Latinh, Kirin, Hy Lạp (Việt, Anh, Pháp, Nga, Đức, Tây Ban Nha…).
 Chưa hỗ trợ dịch *sang* tiếng Trung, Nhật, Hàn, Ả Rập.
 Chương trình được tinh chỉnh kỹ nhất cho **sách y khoa, khoa học**: giữ đúng từng con số, đơn vị, liều thuốc.
-Sách luật, giáo trình, truyện vẫn dịch được, nhưng văn phong thiên về sách học thuật.
+Sách loại khác: chọn **Thể loại sách** ở tab 2 (truyện, thiếu nhi, luật, kinh tế, khoa học, công nghệ thông tin,
+lịch sử – xã hội, kỹ năng, tổng quát), hoặc tự tạo thể loại riêng.
 
 ---
 

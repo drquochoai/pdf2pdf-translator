@@ -18,9 +18,9 @@
 
 use crate::config::{self, Config};
 use crate::pool::{LaneRow, Pool, Totals};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::crossterm::{cursor, execute, queue, style, terminal};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Gauge, Paragraph, Row, Table};
@@ -59,6 +59,8 @@ pub struct BookRow {
     pub name: String,
     pub state: BookState,
     pub note: String,
+    /// The translated PDF, once built (a click on the book opens it).
+    pub pdf: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -223,7 +225,7 @@ pub fn set_books(names: &[String]) {
             continue;
         }
         let state = if skipped.contains(n) { BookState::Skip } else { BookState::Wait };
-        rows.push(BookRow { name: n.clone(), state, note: String::new() });
+        rows.push(BookRow { name: n.clone(), state, note: String::new(), pdf: None });
     }
     // In list order, the ones no longer listed (done earlier) first.
     rows.sort_by_key(|b| names.iter().position(|n| n == &b.name).map(|i| i + 1).unwrap_or(0));
@@ -243,6 +245,13 @@ pub fn begin_book(name: &str, cfg_path: &Path) -> Arc<Ctx> {
         b.state = BookState::Run;
     }
     c
+}
+
+/// Where the translated PDF of a book is (called before `end_book`).
+pub fn set_pdf(name: &str, pdf: &Path) {
+    if let Some(b) = st().books.iter_mut().find(|b| b.name == name) {
+        b.pdf = Some(pdf.to_path_buf());
+    }
 }
 
 pub fn end_book(name: &str, state: BookState, note: &str) {
@@ -446,6 +455,8 @@ pub struct Screen {
 
 fn restore() {
     let mut e = std::io::stderr();
+    // Before raw mode ends: it puts back the console mode it found.
+    let _ = execute!(e, event::DisableMouseCapture);
     let _ = terminal::disable_raw_mode();
     let _ = execute!(e, terminal::LeaveAlternateScreen, cursor::Show);
 }
@@ -462,6 +473,7 @@ impl Screen {
             let _ = terminal::disable_raw_mode();
             return None;
         }
+        let _ = execute!(std::io::stderr(), event::EnableMouseCapture);
         SCREEN.store(true, Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
@@ -469,14 +481,18 @@ impl Screen {
         let th = std::thread::spawn(move || {
             let backend = ratatui::backend::CrosstermBackend::new(std::io::stderr());
             let Ok(mut term) = Terminal::new(backend) else { return };
-            let mut ui = RunUi { sel: 0, t0: Instant::now(), folder };
+            let mut ui = RunUi { sel: 0, t0: Instant::now(), folder, list: Rect::default(), first: 0 };
             while !stop2.load(Relaxed) {
                 let _ = term.draw(|f| ui.draw(f));
-                if event::poll(Duration::from_millis(250)).unwrap_or(false) {
-                    if let Ok(Event::Key(k)) = event::read() {
-                        if k.kind != KeyEventKind::Release {
-                            ui.key(k.code, k.modifiers);
-                        }
+                // Everything waiting, then one redraw: a moving mouse sends many events.
+                let mut wait = Duration::from_millis(250);
+                while !stop2.load(Relaxed) && event::poll(wait).unwrap_or(false) {
+                    wait = Duration::ZERO;
+                    match event::read() {
+                        Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => ui.key(k.code, k.modifiers),
+                        Ok(Event::Mouse(m)) => ui.mouse(m),
+                        Ok(_) => {}
+                        Err(_) => break,
                     }
                 }
             }
@@ -508,6 +524,9 @@ struct RunUi {
     sel: usize,
     t0: Instant,
     folder: PathBuf,
+    /// Where the book list was last drawn, and its first row.
+    list: Rect,
+    first: usize,
 }
 
 /// 1234567 → "1,2tr"; 12345 → "12k".
@@ -545,6 +564,9 @@ impl RunUi {
             }
             KeyCode::Char('x' | 'X') | KeyCode::Delete => self.toggle_skip(),
             KeyCode::Char('c' | 'C') => self.open_settings(),
+            KeyCode::Enter | KeyCode::Char('o' | 'O') => {
+                self.open_book();
+            }
             KeyCode::Up => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down => self.sel = (self.sel + 1).min(n_books.saturating_sub(1)),
             KeyCode::PageUp => self.sel = self.sel.saturating_sub(10),
@@ -553,6 +575,47 @@ impl RunUi {
             KeyCode::End => self.sel = n_books.saturating_sub(1),
             _ => {}
         }
+    }
+
+    /// The book drawn at this place of the screen.
+    fn book_at(&self, x: u16, y: u16) -> Option<usize> {
+        let i = self.first + y.checked_sub(self.list.y)? as usize;
+        (self.list.contains(Position::new(x, y)) && i < st().books.len()).then_some(i)
+    }
+
+    /// A click selects a book, and opens it when it is translated.
+    fn mouse(&mut self, m: MouseEvent) {
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some(i) = self.book_at(m.column, m.row) else { return };
+                self.sel = i;
+                if self.sel_pdf().is_some() {
+                    self.open_book();
+                }
+            }
+            MouseEventKind::ScrollUp => self.key(KeyCode::Up, KeyModifiers::NONE),
+            MouseEventKind::ScrollDown => self.key(KeyCode::Down, KeyModifiers::NONE),
+            _ => {}
+        }
+    }
+
+    fn sel_pdf(&self) -> Option<PathBuf> {
+        st().books.get(self.sel).and_then(|b| b.pdf.clone())
+    }
+
+    /// Open the selected book in the PDF reader; what came of it.
+    fn open_book(&self) -> String {
+        let Some(name) = st().books.get(self.sel).map(|b| b.name.clone()) else { return String::new() };
+        let msg = match self.sel_pdf() {
+            Some(p) if !p.is_file() => format!("Không thấy file {} (đã xóa hoặc dời chỗ?).", p.display()),
+            Some(p) => match crate::ui::open_path(&p, false) {
+                Ok(()) => format!("Đã mở {}", p.display()),
+                Err(e) => format!("Không mở được sách: {e:#}"),
+            },
+            None => format!("{name} chưa dịch xong, chưa có file để mở."),
+        };
+        say(&msg);
+        msg
     }
 
     /// Ctrl+C / Q: first = stop gently, second = quit now.
@@ -759,12 +822,13 @@ impl RunUi {
         // Books | log.
         let [left, right] = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(bottom);
         let done = s.books.iter().filter(|b| b.state == BookState::Done).count();
-        let blk = Block::bordered().title(format!(" Danh sách {done}/{n} xong · ↑↓ chọn · X bỏ / lấy lại ")).border_style(Style::new().fg(Color::Cyan));
+        let blk = Block::bordered().title(format!(" Danh sách {done}/{n} xong · bấm sách ✓ để đọc ")).border_style(Style::new().fg(Color::Cyan));
         let inner = blk.inner(left);
         f.render_widget(blk, left);
         let h = inner.height as usize;
         self.sel = self.sel.min(n.saturating_sub(1));
         let first = self.sel.saturating_sub(h.saturating_sub(1)).min(n.saturating_sub(h));
+        (self.list, self.first) = (inner, first);
         let w = inner.width as usize;
         let lines: Vec<Line> = s
             .books
@@ -832,6 +896,7 @@ impl RunUi {
         let keys = [
             ("P", if PAUSE.load(Relaxed) { "chạy tiếp" } else { "tạm dừng" }),
             ("S", if DRAIN.load(Relaxed) { "hủy dừng" } else { "dừng êm" }),
+            ("↑↓ Enter", "mở sách"),
             ("X", "bỏ / lấy lại sách"),
             ("C", "mở cài đặt"),
             ("Ctrl+C", "dừng êm · 2 lần = thoát ngay"),
@@ -858,7 +923,7 @@ mod tests {
         ctx().phase().done = 409;
         let b = begin_book("C.pdf", Path::new(""));
         *b.phase() = Phase { what: "Đã dịch (đoạn)".into(), done: 1, total: 4, t0: Some(Instant::now()), drawn: None };
-        let mut ui = RunUi { sel: 5, t0: Instant::now(), folder: "sach".into() };
+        let mut ui = RunUi { sel: 5, t0: Instant::now(), folder: "sach".into(), list: Rect::default(), first: 0 };
         for (w, h) in [(120, 40), (60, 14), (20, 6)] {
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             t.draw(|f| ui.draw(f)).unwrap();
@@ -877,8 +942,36 @@ mod tests {
             }
         }
         assert!(ui.sel < 3);
+        set_pdf("A.pdf", Path::new("khong-co/A.vi.pdf"));
         end_book("A.pdf", BookState::Done, "");
         assert_eq!(st().running.len(), 1);
         end_book("C.pdf", BookState::Done, "");
+
+        // A click lands on the book drawn there, also when the list is scrolled.
+        for h in [40, 14] {
+            ui.sel = 2;
+            let mut t = Terminal::new(TestBackend::new(120, h)).unwrap();
+            t.draw(|f| ui.draw(f)).unwrap();
+            let l = ui.list;
+            for k in 0..l.height.min(3) {
+                let i = ui.book_at(l.x, l.y + k).unwrap();
+                let row: String = (l.x..l.x + l.width).map(|x| t.backend().buffer()[(x, l.y + k)].symbol().to_string()).collect();
+                assert!(row.contains(&st().books[i].name), "{row}");
+            }
+            assert!(ui.book_at(l.x + l.width, l.y).is_none() && ui.book_at(l.x, l.y - 1).is_none());
+        }
+        // Translated: opened (here the file is gone, so only said). Not yet: selected.
+        let click = |ui: &mut RunUi, i: usize| {
+            let (column, row) = (ui.list.x + 3, ui.list.y + (i - ui.first) as u16);
+            ui.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });
+        };
+        let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        t.draw(|f| ui.draw(f)).unwrap();
+        click(&mut ui, 0);
+        assert_eq!(ui.sel, 0);
+        assert!(ui.sel_pdf().is_some() && ui.open_book().contains("Không thấy file"));
+        click(&mut ui, 1);
+        assert_eq!(ui.sel, 1);
+        assert!(ui.open_book().contains("chưa dịch xong"));
     }
 }

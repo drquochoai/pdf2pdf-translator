@@ -41,6 +41,8 @@ enum Fid {
     Trang,
     ChiXuat,
     NgonNgu,
+    TheLoai,
+    GhiChu,
     ChuTrongHinh,
     DocScan,
     VietGon,
@@ -90,8 +92,8 @@ enum Fid {
     ThemNguon,
 }
 
-const BOOK_FIELDS: [Fid; 9] =
-    [Fid::Trang, Fid::ChiXuat, Fid::NgonNgu, Fid::ChuTrongHinh, Fid::DocScan, Fid::VietGon, Fid::AiXemMau, Fid::SoTrangMau, Fid::SongNgu];
+const BOOK_FIELDS: [Fid; 11] =
+    [Fid::TheLoai, Fid::GhiChu, Fid::Trang, Fid::ChiXuat, Fid::NgonNgu, Fid::ChuTrongHinh, Fid::DocScan, Fid::VietGon, Fid::AiXemMau, Fid::SoTrangMau, Fid::SongNgu];
 const FILTER_FIELDS: [Fid; 2] = [Fid::Loc, Fid::SapXep];
 const PROJ_FIELDS: [Fid; 2] = [Fid::DuAnMoi, Fid::TenDuAn];
 const LIMIT_FIELDS: [Fid; 2] = [Fid::ToiDaTrang, Fid::ToiDaMb];
@@ -126,6 +128,8 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         Trang => ("Trang cần dịch", Text, "Trống = cả cuốn. Ví dụ: 1-20,35,40-42 (áp dụng cho mọi file)."),
         ChiXuat => ("PDF chỉ gồm trang chọn", Bool, "Khi chỉ dịch vài trang: Có = PDF kết quả chỉ gồm các trang đó; Không = cả cuốn, trang khác giữ bản gốc."),
         NgonNgu => ("Ngôn ngữ đích", Pick, "vi = tiếng Việt. Chọn trong danh sách hoặc gõ mã khác."),
+        TheLoai => ("Thể loại sách", Pick, "Quyết định văn phong, xưng hô, thuật ngữ: y khoa, truyện, luật, kinh tế… hoặc tự tạo. Mỗi thể loại giữ bản dịch riêng: đổi thể loại = dịch lại từ đầu, đổi về thì bản cũ vẫn còn."),
+        GhiChu => ("Ghi chú cho AI", Text, "Dặn riêng cho dự án này: xưng hô, tên nhân vật, từ muốn dùng. Ví dụ: Tom – Lan xưng cậu – tớ; giữ nguyên tên người. Chỉ áp dụng cho đoạn chưa dịch."),
         ChuTrongHinh => ("Dịch chữ trong hình", Bool, "Dịch cả nhãn, chú thích nhỏ nằm trong hình vẽ."),
         DocScan => ("Đọc trang scan", Bool, "Trang scan (không có lớp chữ): gửi ảnh trang cho AI đọc và dịch."),
         VietGon => ("Viết gọn đoạn dài", Bool, "Đoạn dịch dài hơn khung gốc: gửi lại AI một lần để viết gọn (đẹp hơn, tốn thêm chút)."),
@@ -143,7 +147,7 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         ChoHanMuc => ("Chờ hạn mức hồi (treo máy)", Bool, "Có = AI hết hạn mức (gói 5 giờ / tuần) thì CHỜ tới giờ hồi rồi tự dịch tiếp — để máy chạy qua đêm. Claude hỏi thẳng giờ hồi (như /usage), Codex đọc nhật ký của nó. Không = nghỉ tới hết lần chạy."),
         KiemLai => ("Không rõ giờ hồi: thử lại sau (phút)", num(1, 1440, 5, ""), "AI không cho biết giờ hồi (Gemini, API…): cứ bấy nhiêu phút thử lại một lần."),
         DungApiKey => ("Dùng API key của máy", Bool, "Có = Claude/Codex/Gemini CLI tính tiền theo API key thay vì gói thuê bao. Dùng gói thuê bao: để Không."),
-        TuDien => ("Từ điển (.tsv)", Text, "Đường dẫn file .tsv, cách nhau dấu phẩy. Trống = mọi file .tsv trong thư mục glossary."),
+        TuDien => ("Từ điển (.tsv)", Text, "Đường dẫn file .tsv, cách nhau dấu phẩy. Trống = mọi file .tsv trong thư mục glossary (thể loại khác y khoa: glossary\\<mã thể loại>)."),
         ThuMuc => ("Thư mục làm việc", Text, "Nơi lưu bản dịch từng đoạn, nhật ký. Thường để nguyên: work."),
         ATen => ("Tên", Text, "Tên tùy ý, không trùng. Hiện trong nhật ký và thống kê."),
         ABat => ("Bật (bảng chung)", Bool, "Bật = mọi sách dùng tài khoản này (trừ sách đã chọn riêng ở tab 2)."),
@@ -753,12 +757,13 @@ impl App {
             })
             .collect();
         let (work, lang, fig) = (self.work_dir(), self.book.sach.ngon_ngu.clone(), self.book.sach.chu_trong_hinh);
+        let genre = self.book.sach.the_loai.clone();
         let (tx, rx) = mpsc::channel();
         let job = move || {
             let hashes = Hashes::load(&work);
             let mut first: HashMap<String, String> = HashMap::new();
             for (key, pdf, out) in books {
-                let mut i = pdf_info(&pdf, &out, &work, &lang, fig, &|p| hashes.get(p));
+                let mut i = pdf_info(&pdf, &out, &work, &lang, fig, &genre, &|p| hashes.get(p));
                 i.pages = hashes.pages(&pdf);
                 if let Some(h) = hashes.get(&pdf) {
                     match first.get(&h) {
@@ -811,6 +816,7 @@ impl App {
             ("Thư mục chương trình", How::Folder, home.clone()),
             ("Thư mục làm việc (bản dịch từng đoạn, nhật ký)", How::Folder, self.work_dir()),
             ("Từ điển thuật ngữ (glossary)", How::Folder, home.join("glossary")),
+            ("Thể loại sách riêng của bạn (the-loai)", How::Folder, crate::theloai::user_dir()),
             ("File cài đặt dự án này (cau-hinh.toml)", How::Text, self.book_path.clone()),
             ("Bảng tài khoản AI (tai-khoan.toml)", How::Text, self.reg_path.clone()),
             ("Khóa API (khoa-api.env)", How::Text, home.join(config::KEYS_FILE)),
@@ -1394,6 +1400,8 @@ impl App {
             Trang => T(s.trang.clone()),
             ChiXuat => B(s.chi_xuat_trang_chon),
             NgonNgu => T(s.ngon_ngu.clone()),
+            TheLoai => T(s.the_loai.clone()),
+            GhiChu => T(s.ghi_chu.trim().replace('\n', "; ")),
             ChuTrongHinh => B(s.chu_trong_hinh),
             DocScan => B(s.doc_trang_scan),
             VietGon => B(s.viet_gon),
@@ -1457,6 +1465,7 @@ impl App {
             .iter()
             .map(|(c, n)| (c.to_string(), format!("{c}  {n}")))
             .collect(),
+            Fid::TheLoai => crate::theloai::list().into_iter().map(|(id, name, about)| (id, format!("{name} — {about}"))).collect(),
             Fid::SapXep => SORTS.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect(),
             Fid::AModel => self
                 .acc()
@@ -1502,6 +1511,8 @@ impl App {
                 }
                 self.put("sach", "ngon_ngu", t.into())
             }
+            TheLoai => self.set_genre(&t),
+            GhiChu => self.put("sach", "ghi_chu", t.into()),
             ChuTrongHinh => self.put("sach", "chu_trong_hinh", b.into()),
             DocScan => self.put("sach", "doc_trang_scan", b.into()),
             VietGon => self.put("sach", "viet_gon", b.into()),
@@ -1538,6 +1549,28 @@ impl App {
             ToiDaMb => self.put("sach", "toi_da_mb", n.into()),
             _ => self.apply_acc(f, b, n, t),
         }
+    }
+
+    /// A genre by id or name; a new name makes the user's own genre, copied
+    /// from the one in use, and opens it to be edited.
+    fn set_genre(&mut self, t: &str) -> Result<()> {
+        let id = if t.is_empty() { crate::theloai::DEFAULT.to_string() } else { crate::theloai::id_of(t) };
+        let known = crate::theloai::list().into_iter().find(|g| g.0 == id || g.1.to_lowercase() == t.to_lowercase());
+        let id = match known {
+            Some(g) => g.0,
+            None => {
+                let (id, file) = crate::theloai::create(t, &self.book.sach.the_loai)?;
+                if !cfg!(test) {
+                    let _ = open_path(&file, true);
+                }
+                id
+            }
+        };
+        self.put("sach", "the_loai", id.into())?;
+        // Every genre has its own translations: the states change with it.
+        self.info.clear();
+        self.scan_pdfs(false);
+        Ok(())
     }
 
     /// One key of the book file, keeping its comments.
@@ -2140,7 +2173,7 @@ impl App {
                 if let Some((v, _)) = items.get(i) {
                     self.set(f, Val::T(v.clone()));
                 } else {
-                    self.open_editor(f, None);
+                    self.open_editor(f, (f == Fid::TheLoai).then(String::new));
                 }
             }
             Popup::Add { .. } => {
@@ -2207,6 +2240,8 @@ impl App {
                     Hit::Item(i) => self.popup_choose(i),
                     Hit::Btn(b) => self.button(b),
                     Hit::Act(i, act) => {
+                        // Whichever of the two this tab lists.
+                        self.focus_row(RowId::Pdf(i));
                         self.focus_row(RowId::Book(i));
                         let r = self.book_act(i, act);
                         self.report(r);
@@ -2423,7 +2458,7 @@ impl App {
             Span::styled("xanh lá", Style::new().fg(Color::Green)),
             Span::styled(" = đã dịch, ", Style::new().fg(Color::Gray)),
             Span::styled("xám", Style::new().fg(Color::DarkGray)),
-            Span::styled(" = vượt giới hạn. Kéo thả file / thư mục PDF vào đây để thêm (không chép) · / = tìm · Del = bỏ khỏi dự án · o = mở bản dịch.", Style::new().fg(Color::Gray)),
+            Span::styled(" = vượt giới hạn. Kéo thả file / thư mục PDF vào đây để thêm (không chép) · / = tìm · Del = bỏ khỏi dự án · bấm chữ \"✓ đã dịch\" (phím o) = mở đọc.", Style::new().fg(Color::Gray)),
         ]);
         f.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), note_area);
         self.draw_header(f, head, hits);
@@ -2502,7 +2537,13 @@ impl App {
         if dw > 0 {
             v.push(Span::styled(right(date, dw), dim));
         }
-        v.push(Span::styled(right(state, sw), Style::new().fg(sc)));
+        // Translated: the state is a link that opens the book (`draw_rows`).
+        let link = if info.is_some_and(|x| x.out.is_some()) { Modifier::UNDERLINED } else { Modifier::empty() };
+        let state = right(state, sw);
+        let text = state.trim_start();
+        v.push(Span::raw(state[..state.len() - text.len()].to_string()));
+        v.push(Span::styled(text.trim_end().to_string(), Style::new().fg(sc).add_modifier(link)));
+        v.push(Span::raw(" "));
         Line::from(v)
     }
 
@@ -2645,6 +2686,13 @@ impl App {
             };
             f.render_widget(Paragraph::new(lines).style(style), rect);
             hits.push((rect, Hit::Row(*row)));
+            if let RowId::Pdf(i) = row {
+                if self.pdfs.get(*i).and_then(|n| self.info.get(n)).is_some_and(|x| x.out.is_some()) {
+                    let (nw, pw, mw, dw, sw) = Self::columns(area.width);
+                    let state = Rect { x: rect.x + (4 + nw + pw + mw + dw) as u16, width: sw as u16, ..rect };
+                    btn_hits.push((state.intersection(rect), Hit::Act(*i, Act::Out)));
+                }
+            }
             hits.extend(btn_hits);
             if let Some((d, i)) = arrows {
                 hits.push((Rect { x: rect.x + d, width: 2, ..rect }, Hit::Dec(*row)));
@@ -2779,6 +2827,7 @@ impl App {
                     Kind::Pick => {
                         let t = self.get(fid).t();
                         let t = SORTS.iter().find(|x| fid == Fid::SapXep && x.0 == t).map(|x| x.1.to_string()).unwrap_or(t);
+                        let t = if fid == Fid::TheLoai { crate::theloai::find(&t).map(|g| g.ten).unwrap_or(format!("{t} (không đọc được!)")) } else { t };
                         let shown = if t.is_empty() { "(mặc định của chương trình)".to_string() } else { t };
                         v.push(Span::styled(format!("{shown} ▾"), Style::new().add_modifier(Modifier::BOLD)));
                         (v, None, None)
@@ -2848,7 +2897,7 @@ impl App {
             Some(RowId::Pdf(i)) => {
                 let name = self.pdfs.get(i).cloned().unwrap_or_default();
                 let why = self.over(&name).map(|w| format!("Bỏ qua khi dịch: {w}. ")).unwrap_or_default();
-                format!("{why}{name}\nSpace / bấm = đánh dấu file cần dịch · o = mở bản dịch · g = bản gốc · Del = bỏ khỏi dự án · / = tìm · c = đánh dấu hết đang hiện · u = bỏ hết dấu · bấm tiêu đề cột = sắp xếp")
+                format!("{why}{name}\nSpace / bấm = đánh dấu file cần dịch · o / bấm chữ \"✓ đã dịch\" = mở bản dịch · g = bản gốc · Del = bỏ khỏi dự án · / = tìm · c = đánh dấu hết đang hiện · u = bỏ hết dấu · bấm tiêu đề cột = sắp xếp")
             }
             Some(RowId::Open(i)) => {
                 let items = self.open_items();
@@ -2900,7 +2949,7 @@ impl App {
         let (title, lines, items): (String, Vec<String>, Vec<String>) = match &self.popup {
             Some(Popup::Pick { f: fid, items, .. }) => {
                 let mut v: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
-                v.push("✎ Gõ tên khác…".into());
+                v.push(if *fid == Fid::TheLoai { "＋ Tạo thể loại riêng (gõ tên, chép từ thể loại đang chọn)…" } else { "✎ Gõ tên khác…" }.into());
                 (format!(" {} ", meta(*fid).0), Vec::new(), v)
             }
             Some(Popup::Add { .. }) => (" Thêm tài khoản AI ".into(), vec!["Chọn loại tài khoản:".into()], presets().iter().map(|(l, _)| l.to_string()).collect()),
@@ -2996,13 +3045,13 @@ impl App {
 /// Status of one PDF: its work under `work` (found by its hash, or by
 /// name for old work), how far it is, its translated PDF (in the project's
 /// `out` folder, else a `da-dich` beside the PDF, else in its work folder).
-fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, hash: &dyn Fn(&Path) -> Option<String>) -> PdfInfo {
+fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, genre: &str, hash: &dyn Fn(&Path) -> Option<String>) -> PdfInfo {
     let stem = pdf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let beside = pdf.parent().map(|d| d.join("da-dich")).unwrap_or_default();
     let name = format!("{stem}.{lang}.pdf");
     let full = [out_dir.join(&name), beside.join(&name)].into_iter().find(|p| p.is_file());
     let dir = crate::work_dir_of(work, pdf, hash);
-    let prog = dir.as_ref().and_then(|d| crate::progress_of(d, pdf, figure));
+    let prog = dir.as_ref().and_then(|d| crate::progress_of(d, pdf, figure, genre));
     let newest_in = |d: &Path| -> Option<PathBuf> {
         let pre = format!("{stem}.{lang}.");
         std::fs::read_dir(d)
@@ -3018,11 +3067,14 @@ fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, h
         .or_else(|| newest_in(out_dir))
         .or_else(|| newest_in(&beside))
         .or_else(|| dir.as_deref().and_then(newest_in));
-    let has_full = full.is_some();
+    // The PDF there may come from another genre: only the default one, whose
+    // finished books can lack a progress file (old work), trusts its presence.
+    let old_ok = genre.is_empty() || genre == crate::theloai::DEFAULT;
+    let has_full = full.is_some() && (old_ok || prog.as_ref().is_some_and(|p| p.xong));
     let state = match &prog {
         Some(p) if p.xong && (p.trang.is_empty() || has_full) => PdfState::Done,
         // Counted from old work (an older reader): the finished book wins.
-        Some(p) if p.uoc_tinh && (has_full || dir.as_ref().is_some_and(|d| d.join(&name).is_file())) => PdfState::Done,
+        Some(p) if p.uoc_tinh && old_ok && (has_full || dir.as_ref().is_some_and(|d| d.join(&name).is_file())) => PdfState::Done,
         Some(p) if p.da_dich > 0 => PdfState::Part(((p.da_dich * 100) / p.doan.max(1)).min(99) as u32, p.uoc_tinh),
         _ if has_full => PdfState::Done,
         _ => PdfState::New,
@@ -3033,14 +3085,22 @@ fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, h
 }
 
 /// A folder in Explorer, a file in its default program (`text` = Notepad).
-fn open_path(p: &Path, text: bool) -> Result<()> {
+pub(crate) fn open_path(p: &Path, text: bool) -> Result<()> {
     let p = std::fs::canonicalize(p).map(|c| PathBuf::from(c.display().to_string().trim_start_matches(r"\\?\"))).unwrap_or_else(|_| p.to_path_buf());
     #[cfg(windows)]
     let prog = if text { "notepad.exe" } else { "explorer.exe" };
     #[cfg(not(windows))]
     let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = text;
-    std::process::Command::new(prog).arg(&p).spawn().with_context(|| format!("mở {}", p.display()))?;
+    let mut cmd = std::process::Command::new(prog);
+    #[cfg(windows)]
+    {
+        // Always quoted: explorer reads a comma ("11,12.pdf") as a separator.
+        use std::os::windows::process::CommandExt;
+        let _ = cmd.raw_arg(format!("\"{}\"", p.display()));
+    }
+    #[cfg(not(windows))]
+    let _ = (text, cmd.arg(&p));
+    cmd.spawn().with_context(|| format!("mở {}", p.display()))?;
     Ok(())
 }
 
@@ -3212,6 +3272,14 @@ mod tests {
         let xa = rows[ya as usize].find("a.pdf").map(|i| rows[ya as usize][..i].chars().count()).unwrap() as u16;
         assert_eq!(buf[(xa, ya)].fg, Color::Green);
         assert_eq!(buf[(1 + rows[first].find("Sach").map(|i| rows[first][..i].chars().count()).unwrap() as u16, first as u16)].fg, Color::LightBlue);
+        // "✓ đã dịch" opens the book, the rest of the row ticks it.
+        let ia = a.pdfs.iter().position(|n| *n == ka).unwrap();
+        let hit = |a: &App, x: u16| a.hits.iter().rev().find(|(r, _)| r.contains(Position::new(x, ya))).map(|h| h.1);
+        let xs = rows[ya as usize].find("đã dịch").map(|i| rows[ya as usize][..i].chars().count()).unwrap() as u16;
+        assert_eq!(hit(&a, xs), Some(Hit::Act(ia, Act::Out)));
+        assert_eq!(hit(&a, xa), Some(Hit::Row(RowId::Pdf(ia))));
+        assert!(buf[(xs, ya)].modifier.contains(Modifier::UNDERLINED));
+        assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Act(i, _) if i != ia)));
         // Search, sort, size limits (a 1 MB limit leaves the 4-byte files in).
         a.set(Fid::Loc, Val::T("thoracic".into()));
         assert_eq!(a.shown(), [a.pdfs.iter().position(|n| *n == kl).unwrap()]);
@@ -3267,6 +3335,19 @@ mod tests {
         assert_eq!(a.book.dich.lo, 8000);
         a.set(Fid::ChoHanMuc, Val::B(false));
         assert!(std::fs::read_to_string(&a.book_path).unwrap().contains("cho_han_muc = false"));
+        // Genre: picked by id, or a new name makes an own one; other
+        // translations, so the book counts as not translated there.
+        a.set_tab(1);
+        a.set(Fid::TheLoai, Val::T("van-hoc".into()));
+        a.set(Fid::GhiChu, Val::T("Tom – Lan: \"cậu\" – tớ".into()));
+        assert!(!a.msg.1, "{}", a.msg.0);
+        assert!(screen(&mut a).contains("Truyện, tiểu thuyết"));
+        a.set(Fid::TheLoai, Val::T("Kiếm hiệp".into()));
+        assert!(!a.msg.1 && crate::theloai::user_dir().join("kiem-hiep.toml").is_file(), "{}", a.msg.0);
+        let c = config::load(&a.book_path).unwrap();
+        assert_eq!((c.sach.the_loai.as_str(), c.sach.ghi_chu.as_str()), ("kiem-hiep", "Tom – Lan: \"cậu\" – tớ"));
+        a.set(Fid::TheLoai, Val::T("Y khoa".into()));
+        assert_eq!(a.book.sach.the_loai, "y-khoa");
         // Typed text that is not a path is refused, nothing quits.
         a.on_drop("qqqq");
         assert!(a.msg.1 && a.done.is_none());
@@ -3291,12 +3372,12 @@ mod tests {
         let p = crate::Progress { ten: "Sach A.pdf".into(), kich_thuoc: 8, doan: 200, da_dich: 114, ..Default::default() };
         std::fs::write(mine.join(crate::PROGRESS_FILE), serde_json::to_vec(&p).unwrap()).unwrap();
         let hashes = Hashes::load(&work);
-        let i = pdf_info(&books.join("Sach A.pdf"), &d.join("out"), &work, "vi", false, &|p| hashes.get(p));
+        let i = pdf_info(&books.join("Sach A.pdf"), &d.join("out"), &work, "vi", false, "y-khoa", &|p| hashes.get(p));
         assert_eq!(i.state, PdfState::Part(57, false));
         assert_eq!(i.work.as_deref(), Some(mine.as_path()));
         // Not translated anywhere.
         std::fs::write(books.join("B.pdf"), b"%PDF b").unwrap();
-        assert_eq!(pdf_info(&books.join("B.pdf"), &d.join("out"), &work, "vi", false, &|p| hashes.get(p)).state, PdfState::New);
+        assert_eq!(pdf_info(&books.join("B.pdf"), &d.join("out"), &work, "vi", false, "y-khoa", &|p| hashes.get(p)).state, PdfState::New);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -114,6 +114,23 @@ Menu hiện lại sau mỗi lần chạy; `s` đưa về màn hình cài đặt 
 </details>
 
 <details>
+<summary><b>Dịch truyện, sách luật, kinh tế, thiếu nhi… thì chỉnh gì?</b></summary>
+
+<br>
+
+Tab **2**, dòng **Thể loại sách**: chọn loại gần nhất. Mặc định là *Y khoa*; không rõ thì chọn *Tổng quát*.
+Nên để mỗi loại sách một dự án, vì thể loại áp dụng cho cả dự án.
+
+- **Ghi chú cho AI** (dòng ngay dưới): dặn riêng cho bộ sách. Với truyện nên ghi xưng hô, ví dụ:
+  `Tom – Lan: cậu – tớ. Tom – bà Mary: cháu – bà. Giữ nguyên tên người.`
+  Nhiều phần được dịch cùng lúc, nên không ghi thì xưng hô có thể lệch giữa các chương.
+- **＋ Tạo thể loại riêng…** (cuối danh sách): chép từ thể loại đang chọn rồi mở Notepad để bạn sửa.
+- **Đổi thể loại = dịch lại từ đầu** (tốn token). Bản cũ không mất: chọn lại thể loại cũ là thấy.
+- Nên thử vài trang trước (*Trang cần dịch* = `1-5`).
+
+</details>
+
+<details>
 <summary><b>Dịch mất bao lâu, tốn bao nhiêu token? Xem ở đâu?</b></summary>
 
 <br>

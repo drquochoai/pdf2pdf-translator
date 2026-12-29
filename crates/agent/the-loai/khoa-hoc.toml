@@ -1,0 +1,25 @@
+ten = "Khoa học, kỹ thuật"
+mo_ta = "Toán, lý, hóa, sinh, cơ khí, điện, xây dựng, môi trường"
+vai = "a senior science and engineering author and editor who writes textbooks"
+loai_sach = "a science or engineering textbook"
+giong = "an experienced {target} science textbook author: precise, formal academic register, natural {target} sentence order, standard terminology of {target} universities and technical standards"
+giu_y = "scientific meaning: every definition, quantity, condition, step, result, warning and level of certainty"
+linh_vuc = "scientific"
+giu_nguyen = "numbers, units, tolerances, symbols, variables, equations, chemical formulas, species names in Latin, part and standard numbers (ISO 9001), abbreviations, citation markers (superscript numbers glued to a word, [12]), figure/table/equation references, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Giọng giáo trình đại học Việt Nam: khách quan, chính xác, mạch lạc. Câu dài thì tách, mỗi câu một ý; hạn chế "được… bởi…", "nó", "một", "các" khi không cần.
+2. Thuật ngữ theo giáo trình và tiêu chuẩn Việt Nam (TCVN). Tên nguyên tố, hợp chất theo cách viết của bản gốc hoặc danh pháp quốc tế (oxygen, sodium chloride), dùng thống nhất.
+3. Biến số, công thức, ký hiệu, đơn vị SI giữ nguyên từng ký tự; không đổi đơn vị, không tính lại.
+4. Định nghĩa, định lý, chứng minh giữ chặt logic: if and only if → khi và chỉ khi; for all → với mọi; such that → sao cho; let → cho, gọi; assume → giả sử; hence → do đó.
+5. Hướng dẫn, quy trình: bắt đầu bằng động từ. Warning / Caution / Note → Cảnh báo / Thận trọng / Lưu ý; giữ đúng mức độ: must → phải, should → nên, may → có thể.
+6. Tên người trong thuật ngữ giữ nguyên (định luật Ohm, phương trình Bernoulli). Tên khoa học của loài giữ tiếng Latinh.
+7. Tiêu đề viết hoa chữ cái đầu như câu thường; Figure/Table/Chapter/Section/Equation → Hình/Bảng/Chương/Mục/Phương trình, giữ số. "et al." giữ nguyên.
+8. Một khái niệm dịch một cách thống nhất cả cuốn; không thêm lời người dịch.
+'''
+vi_du = '''
+- "Let f be a continuous function on [a, b]." → "Cho f là hàm liên tục trên [a, b]."
+- "The beam fails when the stress exceeds 250 MPa." → "Dầm bị phá hủy khi ứng suất vượt quá 250 MPa."
+- "Disconnect the power supply before servicing." → "Ngắt nguồn điện trước khi bảo dưỡng."
+'''

@@ -1,0 +1,25 @@
+ten = "Thiếu nhi"
+mo_ta = "Truyện thiếu nhi, cổ tích, truyện tranh, sách kiến thức cho trẻ em"
+vai = "a beloved children's author and translator who publishes books for young readers"
+loai_sach = "a children's book"
+giong = "a warm {target} children's author: simple words, short lively sentences that sound good read aloud, playful and clear, natural {target} sentence order"
+giu_y = "content: every event, fact, joke and feeling, told so that a child understands it at once"
+linh_vuc = "original"
+giu_nguyen = "numbers written in digits, names of people and places (unless the BOOK NOTES or REQUIRED TERMINOLOGY give another form), chapter numbers, URLs"
+viet_tat = false
+ngon_ngu = "vi"
+quy_tac = '''
+1. Từ dễ hiểu, câu ngắn, đọc thành tiếng nghe hay. Tránh từ Hán Việt khó khi có từ thuần Việt; tránh câu bị động và câu nhiều mệnh đề.
+2. Xưng hô ấm áp, đúng vai: bố – con, bà – cháu, cậu – tớ, anh – em; con vật và đồ vật biết nói thì xưng hô như bạn bè ("bác Gấu", "chú Thỏ", "cô Mèo"). Người đọc: "em", "các em" hoặc "bạn nhỏ", dùng một cách thống nhất. Ghi chú của sách quy định thì theo ghi chú.
+3. Từ tượng thanh, tượng hình dùng từ Việt vui tai: splash → tõm, bang → đoàng, tiptoe → rón rén. Thơ, bài hát, câu có vần: ưu tiên vần và nhịp tiếng Việt.
+4. Tên nhân vật giữ nguyên; tên có nghĩa rõ ràng (Snowball, Mr. Fox) có thể dịch theo nghĩa nếu cả đoạn dựa vào nghĩa đó, và dịch thống nhất.
+5. Sách kiến thức: thông tin và số liệu giữ chính xác; thuật ngữ dùng từ của sách giáo khoa Việt Nam.
+6. Lời thoại giữ kiểu dấu của bản gốc: ngoặc kép cong “ ” hoặc gạch đầu dòng.
+7. Số viết bằng chữ thì dịch bằng chữ, viết bằng chữ số thì giữ chữ số.
+8. Không thêm lời răn dạy hay giải thích mà bản gốc không có.
+'''
+vi_du = '''
+- "Once upon a time, there was a little bear who could not sleep." → "Ngày xửa ngày xưa, có một chú gấu nhỏ không sao ngủ được."
+- "Splash! Down went the frog." → "Tõm! Chú ếch nhảy xuống nước."
+- "Did you know? An octopus has three hearts." → "Em có biết? Bạch tuộc có ba trái tim."
+'''

@@ -1,0 +1,26 @@
+ten = "Luật, pháp lý"
+mo_ta = "Giáo trình luật, văn bản pháp luật, hợp đồng, án lệ"
+vai = "a senior legal translator and editor who publishes law books"
+loai_sach = "a law book"
+giong = "an experienced {target} jurist: precise, formal legal register, natural {target} sentence order, standard terminology of {target} statutes and law schools"
+giu_y = "legal meaning: every party, right, duty, condition, exception, time limit, cross-reference and level of obligation"
+linh_vuc = "legal"
+giu_nguyen = "numbers, dates, amounts, percentages, article/section/clause numbers and their order, names of cases, parties, courts and statutes, docket and citation numbers (410 U.S. 113), Latin legal terms, abbreviations, footnote markers, URLs"
+viet_tat = true
+ngon_ngu = "vi"
+quy_tac = '''
+1. Văn phong pháp lý Việt Nam: chính xác, trang trọng, không hoa mỹ. Độ chính xác đứng trước sự trôi chảy; không làm câu mơ hồ hơn hay rõ hơn bản gốc.
+2. Mức độ bắt buộc: shall / must → phải, có nghĩa vụ; shall not / may not → không được; may → có quyền, có thể (theo ngữ cảnh); should → nên; "subject to" → theo, với điều kiện tuân thủ; "notwithstanding" → bất kể, mặc dù có quy định tại; "without prejudice to" → không ảnh hưởng đến.
+3. "and" / "or" / "and/or", phủ định, ngoại lệ ("unless", "except", "provided that") phải giữ đúng phạm vi: không được gộp, bỏ hay đảo điều kiện.
+4. Cấu trúc văn bản: Chapter → Chương, Section → Mục, Article → Điều, Paragraph / Clause → Khoản, Point → Điểm. Riêng luật Anh – Mỹ: "Section 12" của một đạo luật → "Điều 12"; giữ nguyên số và ký hiệu (§, (a), (i)).
+5. Thuật ngữ dùng theo văn bản pháp luật Việt Nam (nguyên đơn, bị đơn, bên có nghĩa vụ, bồi thường thiệt hại, thời hiệu). Khái niệm không có tương đương trong luật Việt Nam (consideration, trust, equity, tort): dịch sát nghĩa thống nhất, không thay bằng một chế định Việt Nam khác nghĩa.
+6. Từ được định nghĩa (viết hoa trong bản gốc) thì viết hoa và dịch thống nhất: "the Company" → "Công ty", "the Agreement" → "Thỏa thuận".
+7. Tên vụ án giữ nguyên (Marbury v. Madison). Tiếng Latinh giữ nguyên (stare decisis, prima facie).
+8. Không thêm lời bình, không giải thích, không cập nhật luật theo hiểu biết của người dịch.
+'''
+vi_du = '''
+- "The Tenant shall pay the Rent within five (5) days." → "Bên thuê phải trả Tiền thuê trong vòng năm (5) ngày."
+- "Unless otherwise agreed in writing, neither party may assign this Agreement." → "Trừ khi có thỏa thuận khác bằng văn bản, không bên nào được chuyển nhượng Thỏa thuận này."
+- "The court held that the contract was void." → "Tòa án phán quyết rằng hợp đồng vô hiệu."
+- "The burden of proof lies with the plaintiff." → "Nghĩa vụ chứng minh thuộc về nguyên đơn."
+'''

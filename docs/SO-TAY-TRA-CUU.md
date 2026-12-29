@@ -143,6 +143,8 @@ Phần việc đang dở **luôn quay lại hàng đợi**; AI khác đang rản
 | Chọn sách (tab 3) | **trống = mọi file** | Chỉ dịch vài cuốn | `tep` |
 | Trang cần dịch | **trống = cả cuốn** | Dịch thử: `1-5,20` | `trang` |
 | PDF chỉ gồm trang chọn | **Có** | Không = ra cả cuốn, trang khác giữ bản gốc | `chi_xuat_trang_chon` |
+| Thể loại sách | **y-khoa** | Sách không phải y khoa: `van-hoc`, `thieu-nhi`, `luat`, `kinh-te`, `khoa-hoc`, `cong-nghe`, `xa-hoi`, `ky-nang`, `tong-quat`, hoặc tự tạo. Đổi = dịch lại từ đầu; đổi về thì bản cũ vẫn còn | `the_loai` |
+| Ghi chú cho AI | **trống** (tối đa 4000 ký tự) | Dặn xưng hô, tên nhân vật, từ muốn dùng. Sửa giữa chừng chỉ áp dụng cho đoạn chưa dịch | `ghi_chu` |
 | Ngôn ngữ đích | **vi** | Dịch sang tiếng khác | `ngon_ngu` |
 | Dịch chữ trong hình | **Không** | Cần dịch cả nhãn trong hình | `chu_trong_hinh` |
 | Đọc trang scan | **Có** | Không = bỏ qua trang scan, đỡ tốn | `doc_trang_scan` |
@@ -151,7 +153,7 @@ Phần việc đang dở **luôn quay lại hàng đợi**; AI khác đang rản
 | Số trang mẫu | **10** (1–20) | Ít khi cần. Hiện máy gửi nhiều nhất 8 trang | `so_trang_mau` |
 | Song ngữ | **Không** | Muốn trang gốc đứng trước trang dịch | `song_ngu` |
 | Tối đa số trang / MB (tab 3) | **0 = không giới hạn** | Chỉ dịch file nhỏ | `toi_da_trang`, `toi_da_mb` |
-| Từ điển (.tsv) | **trống = mọi file trong `glossary`** | Dùng từ điển riêng | `tu_dien` |
+| Từ điển (.tsv) | **trống = mọi file trong `glossary`** (y khoa) hoặc `glossary/<mã thể loại>` (thể loại khác) | Dùng từ điển riêng | `tu_dien` |
 | Tài khoản cho dự án này | **trống = các tài khoản đang bật** | Dự án chỉ dùng AI nhất định, kể cả AI đang tắt chung | `tai_khoan` |
 | Thư mục làm việc | **work** | Nên để nguyên | `thu_muc_lam_viec` |
 
@@ -209,6 +211,8 @@ hạn mức còn lại, và không vượt sức máy.
 | Tình huống | Đặt |
 |---|---|
 | **Dịch thử** | *Trang cần dịch* = `1-5` |
+| **Truyện, tiểu thuyết** | *Thể loại sách* = `van-hoc` · *Ghi chú cho AI* = ai gọi ai là gì, tên riêng giữ hay dịch |
+| **Không rõ sách loại gì** | *Thể loại sách* = `tong-quat` |
 | **Treo qua đêm** | *Chờ hạn mức hồi* = Có · *Dùng tối đa % máy* = 90 · đánh dấu nhiều dự án ở tab 0 |
 | **Vừa dịch vừa làm việc** | *Dùng tối đa % máy* = 60 · *Dịch gối đầu* = 1 |
 | **Tiết kiệm token** | *Viết gọn* = Không · *AI xem trang mẫu* = Không · *Đọc trang scan* = Không nếu không cần |
@@ -233,6 +237,7 @@ hạn mức còn lại, và không vượt sức máy.
 | Tab 0: `n` · `a` · `Del` | Dự án mới · thêm nguồn · bỏ ra |
 | Tab 1: `a` · `l` · `b` · `t` · `Del` | Thêm · đăng nhập · bật hết · tắt hết · xóa |
 | Tab 3: `/` · `c` · `u` | Tìm · đánh dấu hết đang hiện · bỏ hết dấu |
+| Tab 3: bấm chữ `✓ đã dịch`, hoặc `o` | Mở bản dịch để đọc |
 
 **Lúc đang dịch**
 
@@ -241,6 +246,7 @@ hạn mức còn lại, và không vượt sức máy.
 | `P` | Tạm dừng / chạy tiếp |
 | `S` | Dừng êm: chờ lượt đang chạy về rồi dừng (bấm lại = hủy) |
 | `Ctrl+C` | Lần 1 = dừng êm · lần 2 = thoát ngay |
+| Bấm chuột vào sách `✓`, hoặc `↑` `↓` rồi `Enter` / `O` | Mở bản dịch để đọc (việc dịch vẫn chạy) |
 | `↑` `↓` rồi `X` | Bỏ / lấy lại một sách |
 | `C` | Mở cài đặt |
 
@@ -266,7 +272,9 @@ Cách nhanh nhất: **tab 4 Mở nhanh**, bấm là mở.
 | Cài đặt của dự án | `cau-hinh.toml` trong thư mục dự án |
 | Tài khoản AI | `tai-khoan.toml` cạnh chương trình |
 | Khóa API | `khoa-api.env` cạnh chương trình — **đừng gửi cho ai** |
-| Từ điển | `glossary` |
+| Từ điển | `glossary` (thể loại khác y khoa: `glossary/<mã thể loại>`) |
+| Thể loại tự tạo | `the-loai/*.toml` cạnh chương trình |
+| Bản dịch của thể loại khác y khoa | `the-loai-<mã>` trong thư mục của sách ở kho |
 | Thống kê lần chạy cuối | `lan-chay-cuoi.json` cạnh chương trình |
 
 | Tên file kết quả | Nghĩa |

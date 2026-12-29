@@ -19,6 +19,7 @@ mod local;
 mod pool;
 mod scan;
 mod sys;
+mod theloai;
 mod ui;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -67,6 +68,21 @@ struct Common {
     /// Dịch cả chữ trong hình (nhãn, chú thích nhỏ).
     #[arg(long)]
     chu_trong_hinh: bool,
+    /// Thể loại sách: y-khoa (mặc định), van-hoc, luat, kinh-te… (danh sách: pdf2pdf the-loai).
+    #[arg(long)]
+    the_loai: Option<String>,
+    /// Ghi chú riêng cho sách: xưng hô, tên nhân vật, cách viết mong muốn.
+    #[arg(long, default_value = "")]
+    ghi_chu: String,
+}
+
+impl Common {
+    fn genre(&self) -> &str {
+        self.the_loai.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(theloai::DEFAULT)
+    }
+    fn voice(&self) -> Result<theloai::Voice> {
+        theloai::Voice::new(self.genre(), &self.ghi_chu)
+    }
 }
 
 #[derive(Subcommand)]
@@ -236,6 +252,16 @@ enum Cmd {
     },
     /// Hạn mức các tài khoản Claude / Codex: đã dùng bao nhiêu %, mấy giờ hồi lại. Không gọi AI.
     HanMuc,
+    /// Thể loại sách (văn phong dịch). Không gõ gì = danh sách; gõ mã = xem lời dặn AI của thể loại đó. Không gọi AI.
+    TheLoai {
+        ma: Option<String>,
+        /// Tạo thể loại riêng tên này, chép từ thể loại <mã> (mặc định tong-quat).
+        #[arg(long)]
+        tao: Option<String>,
+        /// Ngôn ngữ đích khi xem lời dặn.
+        #[arg(long, default_value = "vi")]
+        ngon_ngu: String,
+    },
     /// Dự án (bộ sách): tạo, thêm thư mục / file nguồn, xem tiến độ, chạy. Không gõ gì thêm = xem các dự án.
     DuAn {
         #[command(subcommand)]
@@ -336,6 +362,8 @@ fn done_for<'a>(done: &'a BTreeMap<String, Done>, key: &str, text: &str) -> Opti
 /// Paths of one book's working folder.
 struct Book {
     dir: PathBuf,
+    /// Where this genre's translations are (`theloai::dir_in`).
+    tdir: PathBuf,
     bytes: Arc<Vec<u8>>,
     doc: String,
     stem: String,
@@ -351,10 +379,17 @@ impl Book {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "sach".into());
         let dir = kho::store_for(&c.thu_muc).open(&doc, &c.pdf, bytes.len() as u64)?;
-        Ok(Self { dir, bytes: Arc::new(bytes), doc, stem })
+        let tdir = theloai::dir_in(&dir, &theloai::find(c.genre())?.id);
+        claude::ensure_dir(&tdir)?;
+        Ok(Self { dir, tdir, bytes: Arc::new(bytes), doc, stem })
     }
+    /// A file about the book itself (source text, profile, log).
     fn p(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+    /// A file that depends on the genre (translations, answers, PDFs).
+    fn t(&self, name: &str) -> PathBuf {
+        self.tdir.join(name)
     }
 }
 
@@ -540,7 +575,7 @@ fn adopt_moved(book: &Book, src: &Source) -> Result<usize> {
     let n = add.len();
     if n > 0 {
         done.extend(add);
-        write_atomic(&book.p("ban-dich.json"), &serde_json::to_vec(&done)?)?;
+        write_atomic(&book.t("ban-dich.json"), &serde_json::to_vec(&done)?)?;
     }
     Ok(n)
 }
@@ -846,58 +881,15 @@ fn user_message(items: &[Item], glossary_block: &str, note: &str) -> String {
     s
 }
 
-/// The system prompt: byte-identical on every call, so the CLI's prompt
-/// cache serves it after the first call (see docs/HUONG-DAN.md §6).
-fn system_prompt(lang: &str) -> String {
-    let target = page::language_name(lang);
-    let mut s = format!(
-        "You are a senior medical author and editor who writes textbooks in {target}. You receive passages of a \
-medical textbook (one or several consecutive pages), already cut out of the pages in reading order. Each passage \
-is one line: `[KEY|KIND|N] text` where KEY is its id (page.block), KIND is h=heading, li=list item, cap=caption, \
-fn=footnote, hf=running header/footer, fig=text in a figure, td=table cell (no KIND = body paragraph), and N is \
-its length in characters. `KEY+` means the passage continues the sentence of the previous passage (next column \
-or next page). Lines starting with `# page` only mark where a page starts.
-
-Return ONLY a JSON object mapping EVERY key to its {target} text: {{\"12.1\": \"...\", \"12.2\": \"...\"}}.
-
-Rules:
-- One passage in, one passage out. Never merge, split or move text between keys. For a `KEY+` passage translate \
-the two so that each keeps its own part of the sentence.
-- Write as an experienced {target} medical textbook author: precise, formal academic register, natural {target} \
-sentence order, standard medical terminology of {target} universities and clinical guidelines; never word-by-word.
-- Keep the full medical meaning: every finding, number, condition, recommendation, caveat and level of certainty.
-- LENGTH: the text is printed in the same box as the original: stay within ±5% of N characters, by concise \
-idiomatic phrasing and standard abbreviations, never by dropping medical content.
-- Keep EXACTLY: numbers, units, doses, lab values, p-values, drug names (INN), gene names, abbreviations, citation \
-markers (superscript numbers glued to a word, [12]), figure/table references, formulas, URLs. Decimal commas are \
-allowed where {target} uses them.
-- Bibliography/reference entries, author names, page numbers and pure symbols: return the text unchanged.
-- Keep list numbers/bullets at the start. No line breaks. No notes, no explanations, no brackets with the source term.
-- When REQUIRED TERMINOLOGY is given, use exactly those target terms.
-- The reader owns this book and studies it in {target}. Translate every passage, also very short, fragmentary or \
-OCR-garbled ones (silently fix obvious OCR errors such as split words or wrong letters). Never refuse, ask, comment \
-or answer with anything but the JSON object.
-"
-    );
-    let style = page::default_style(lang);
-    if !style.is_empty() {
-        s.push_str(&format!("\nHOUSE STYLE (overrides your habits, never the medical meaning or the length rule):\n{style}\n"));
-    }
-    if lang == "vi" {
-        s.push('\n');
-        s.push_str(page::EXAMPLES_VI);
-    }
-    s
-}
-
 fn schema() -> Value {
     json!({"type": "object", "additionalProperties": {"type": "string"}})
 }
 
-fn load_glossary(paths: &[PathBuf]) -> Result<Glossary> {
+/// The glossary files given, else every .tsv of the genre's own folder.
+fn load_glossary(paths: &[PathBuf], genre: &str) -> Result<Glossary> {
     let mut files: Vec<PathBuf> = paths.to_vec();
     if files.is_empty() {
-        if let Ok(rd) = std::fs::read_dir("glossary") {
+        if let Ok(rd) = std::fs::read_dir(theloai::glossary_dir(genre)) {
             for e in rd.flatten() {
                 if e.path().extension().is_some_and(|x| x == "tsv") {
                     files.push(e.path());
@@ -915,7 +907,7 @@ fn load_glossary(paths: &[PathBuf]) -> Result<Glossary> {
 }
 
 fn load_done(book: &Book) -> BTreeMap<String, Done> {
-    std::fs::read(book.p("ban-dich.json"))
+    std::fs::read(book.t("ban-dich.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -976,7 +968,7 @@ fn fits_passage(src: &str, t: &str) -> bool {
 /// ids today (after a new reader changed the ids, nearly none do). Newest
 /// files first. Returns how many passages were filled.
 fn recover_answers(book: &Book, src: &Source, figure: bool, done: &mut BTreeMap<String, Done>, lang: &str) -> usize {
-    let Ok(rd) = std::fs::read_dir(book.p("tra-loi")) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(book.t("tra-loi")) else { return 0 };
     let all: HashSet<usize> = src.pages.iter().map(|p| p.page).collect();
     let text: HashMap<String, String> = items_of(src, &all, figure).into_iter().map(|i| (i.key, i.text)).collect();
     if !text.keys().any(|k| done_for(done, k, &text[k]).is_none()) {
@@ -1030,7 +1022,7 @@ fn translate(
     let mut done = load_done(book);
     let back = recover_answers(book, src, c.chu_trong_hinh, &mut done, &c.ngon_ngu);
     if back > 0 {
-        write_atomic(&book.p("ban-dich.json"), &serde_json::to_vec(&done)?)?;
+        write_atomic(&book.t("ban-dich.json"), &serde_json::to_vec(&done)?)?;
         say!("Lấy lại {back} bản dịch AI đã gửi trước đây (không tốn token).");
         log.ev("lay_lai", json!({"doan": back}));
     }
@@ -1060,8 +1052,8 @@ fn translate(
     say!("Cần dịch {total} đoạn, {chars} ký tự, {} lô ~{lo} ký tự (tối đa {width} lần gọi cùng lúc).", bs.len());
     let names: Vec<String> = pool.map(|p| p.lanes().iter().map(|l| l.agent.label()).collect()).unwrap_or_default();
     log.ev("bat_dau", json!({"ai": names, "doan": total, "ky_tu": chars, "lo": bs.len(), "co_lo": lo,
-        "song_song": width, "prompt_v": PROMPT_VERSION, "thu": pool.is_none()}));
-    let done_path = book.p("ban-dich.json");
+        "song_song": width, "prompt_v": PROMPT_VERSION, "the_loai": c.genre(), "thu": pool.is_none()}));
+    let done_path = book.t("ban-dich.json");
     let Some(pool) = pool else {
         // Layout test: fake translations, no AI.
         let mut d = done;
@@ -1076,10 +1068,10 @@ fn translate(
         write_atomic(&done_path, &serde_json::to_vec(&d)?)?;
         return Ok(true);
     };
-    let system = system_prompt(&c.ngon_ngu);
+    let system = c.voice()?.system_prompt(&c.ngon_ngu);
     let schema = schema();
     let gidx = gl.index();
-    let raw_dir = book.p("tra-loi");
+    let raw_dir = book.t("tra-loi");
     claude::ensure_dir(&raw_dir)?;
     let done = Mutex::new(done);
     let totals = Mutex::new([0u64; 5]);
@@ -1351,10 +1343,12 @@ fn shorten(
         n += len;
         groups.last_mut().unwrap().push(t);
     }
-    let system = system_prompt(&c.ngon_ngu);
+    let voice = c.voice()?;
+    let system = voice.system_prompt(&c.ngon_ngu);
+    let rule = voice.shorten_rule(&target);
     let schema = schema();
     let done = Mutex::new(done);
-    let done_path = book.p("ban-dich.json");
+    let done_path = book.t("ban-dich.json");
     let seen = std::sync::atomic::AtomicUsize::new(0);
     let shorter = std::sync::atomic::AtomicUsize::new(0);
     type ShortJob = (usize, Vec<(String, usize, String, String)>);
@@ -1362,9 +1356,7 @@ fn shorten(
         use std::sync::atomic::Ordering::Relaxed;
         let mut user = format!(
             "SHORTEN. These {target} texts do not fit their boxes. Each line: `[KEY|max M] current text <<< source`. \
-Rewrite each current text in at most M characters (count them), same meaning, every number, unit, dose, drug name \
-and citation marker ([2], [3, 4]) kept exactly — put back any the current text lost —, by tighter wording and only \
-abbreviations standard in {target} medical writing (never abbreviate names or invent abbreviations). Return ONLY a \
+Rewrite each current text in at most M characters (count them), {rule}. Return ONLY a \
 JSON object KEY → new text.\nITEMS:\n"
         );
         for (k, m, cur, s) in &g {
@@ -1737,8 +1729,9 @@ fn find_rules(img: &image::RgbImage, wpt: f32, hpt: f32, boxes: &[[f32; 4]], pic
 /// id (`nguon-scan.json`, `ban-dich.json`). A page already read is not sent
 /// again. Pages go to every AI with `doc_scan` at the same time. `false` =
 /// every such AI is out.
-fn read_scans(book: &Book, scans: &[usize], pool: &Pool, lang: &str, log: &Log) -> Result<bool> {
-    let path = book.p("nguon-scan.json");
+fn read_scans(book: &Book, scans: &[usize], pool: &Pool, c: &Common, log: &Log) -> Result<bool> {
+    let system = c.voice()?.scan_prompt(&c.ngon_ngu, &scan::KINDS.join(", "));
+    let path = book.t("nguon-scan.json");
     let ss = scan::load(&path);
     let done = load_done(book);
     let todo: Vec<usize> = scans
@@ -1754,14 +1747,14 @@ fn read_scans(book: &Book, scans: &[usize], pool: &Pool, lang: &str, log: &Log) 
     }
     say!("Đọc {} trang scan (ảnh → chữ, vị trí, bản dịch)…", todo.len());
     let pngs = scan::render_pngs(book.bytes.clone(), &todo, &book.p("anh-scan"))?;
-    let raw_dir = book.p("tra-loi");
+    let raw_dir = book.t("tra-loi");
     claude::ensure_dir(&raw_dir)?;
     let state = Mutex::new((ss, done));
     let n = std::sync::atomic::AtomicUsize::new(0);
     let total = todo.len();
     let work = |lane: &Lane, (p, tries): (usize, u32)| -> Step<(usize, u32)> {
         let (png, w, h) = &pngs[&p];
-        match scan::read_page(&lane.agent, lang, p, png, *w, *h) {
+        match scan::read_page(&lane.agent, &system, p, png, *w, *h) {
             Ok((sp, tr, r)) => {
                 lane.used_reply(&r);
                 let _ = std::fs::write(raw_dir.join(format!("scan-{p:04}.json")), serde_json::to_vec_pretty(&r.map).unwrap_or_default());
@@ -1775,7 +1768,7 @@ fn read_scans(book: &Book, scans: &[usize], pool: &Pool, lang: &str, log: &Log) 
                     "cache_doc": r.cache_read, "out": r.output_tokens, "ms": r.ms}));
                 st.0.insert(p, sp);
                 let _ = serde_json::to_vec_pretty(&st.0).map(|b| write_atomic(&path, &b));
-                let _ = serde_json::to_vec(&st.1).map(|b| write_atomic(&book.p("ban-dich.json"), &b));
+                let _ = serde_json::to_vec(&st.1).map(|b| write_atomic(&book.t("ban-dich.json"), &b));
                 n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Step::Ok(vec![])
             }
@@ -1803,7 +1796,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
         }
     }
     // Scanned pages read by the AI: rebuilt clean (white page + pictures).
-    let ss = scan::load(&book.p("nguon-scan.json"));
+    let ss = scan::load(&book.t("nguon-scan.json"));
     let mut scan_idx: HashSet<usize> = HashSet::new();
     for (&p, sp) in ss.iter().filter(|(p, _)| want.contains(p)) {
         let r = scan::page_result(sp, &|b| done_for(&done, &b.id, &b.text).map(|d| (d.t.clone(), d.m.clone())));
@@ -1978,7 +1971,7 @@ fn rebuild(book: &Book, src: &Source, pages: &[usize], c: &Common, gl: &Glossary
         &opts,
     )?;
     // Never overwrite the full book with a page selection.
-    let out = book.p(&out_name(&book.stem, &c.ngon_ngu, pages, src.total_pages));
+    let out = book.t(&out_name(&book.stem, &c.ngon_ngu, pages, src.total_pages));
     write_atomic(&out, &pdf)?;
     log.ev("dung_pdf", json!({"trang_dich": idx.len(), "tong_trang": src.total_pages, "tran_chu": overflow.len(),
         "muc_luc": opts.outline.len(), "sua_tu_dien": glossary_fixes, "xoa_them": swept, "phu_nen": covered, "thong_nhat": harmonized, "file": out.display().to_string()}));
@@ -2040,7 +2033,7 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
     let src = extract(&book, c, cfg.may.phan_tram, ai)?;
     let pages = parse_pages(c.trang.as_deref(), src.total_pages)?;
     let set: HashSet<usize> = pages.iter().map(|p| p + 1).collect();
-    let gl = load_glossary(&cfg.sach.tu_dien)?;
+    let gl = load_glossary(&cfg.sach.tu_dien, c.genre())?;
     let items = items_of(&src, &set, c.chu_trong_hinh);
     let count_done = || {
         let d = load_done(&book);
@@ -2057,7 +2050,7 @@ fn run_book(c: &Common, cfg: &config::Config, pool: Option<&Pool>, no_build: boo
     let scan_on = live::latest_cfg().map(|n| n.sach.doc_trang_scan).unwrap_or(cfg.sach.doc_trang_scan);
     if complete && !scans.is_empty() && scan_on {
         match pool {
-            Some(p) => complete = read_scans(&book, &scans, p, &c.ngon_ngu, &log)?,
+            Some(p) => complete = read_scans(&book, &scans, p, c, &log)?,
             None => say!("Chế độ thử: bỏ qua {} trang scan (đọc ảnh cần AI thật).", scans.len()),
         }
     }
@@ -2119,7 +2112,7 @@ fn build_book(c: &Common, cfg: &config::Config) -> Result<(PathBuf, BookStats)> 
     let src = extract(&book, c, cfg.may.phan_tram, None)?;
     let pages = parse_pages(c.trang.as_deref(), src.total_pages)?;
     let set: HashSet<usize> = pages.iter().map(|p| p + 1).collect();
-    let gl = load_glossary(&cfg.sach.tu_dien)?;
+    let gl = load_glossary(&cfg.sach.tu_dien, c.genre())?;
     let out = rebuild(&book, &src, &pages, c, &gl, cfg.sach.song_ngu, cfg.sach.chi_xuat_trang_chon, &log)?;
     let items = items_of(&src, &set, c.chu_trong_hinh);
     let d = load_done(&book);
@@ -2180,7 +2173,7 @@ fn write_progress(book: &Book, c: &Common, st: &BookStats, out: Option<&Path>) {
         pdf: out.map(|o| o.display().to_string()),
         uoc_tinh: false,
     };
-    let _ = write_atomic(&book.p(PROGRESS_FILE), &serde_json::to_vec_pretty(&p).unwrap_or_default());
+    let _ = write_atomic(&book.t(PROGRESS_FILE), &serde_json::to_vec_pretty(&p).unwrap_or_default());
 }
 
 /// The work folder of `pdf` under `work` (`<slug>-<6 of its hash>`), if any.
@@ -2247,13 +2240,18 @@ pub fn file_hash(pdf: &Path) -> Option<String> {
 /// How far the book of work folder `dir` is: `tien-do.json` when it is newer
 /// than the translations, else counted from `nguon.json` + `ban-dich.json`
 /// (and saved). `None` = nothing read from this book yet.
-pub fn progress_of(dir: &Path, pdf: &Path, figure: bool) -> Option<Progress> {
+pub fn progress_of(dir: &Path, pdf: &Path, figure: bool, genre: &str) -> Option<Progress> {
+    let base = dir;
+    let dir = &theloai::dir_in(base, genre);
+    if !dir.is_dir() {
+        return None;
+    }
     let mtime = |n: &str| std::fs::metadata(dir.join(n)).and_then(|m| m.modified()).ok();
     let saved = std::fs::read(dir.join(PROGRESS_FILE)).ok().and_then(|b| serde_json::from_slice::<Progress>(&b).ok());
     if saved.is_some() && mtime(PROGRESS_FILE) >= mtime("ban-dich.json") {
         return saved;
     }
-    let src: Source = serde_json::from_slice(&std::fs::read(dir.join("nguon.json")).ok()?).ok()?;
+    let src: Source = serde_json::from_slice(&std::fs::read(base.join("nguon.json")).ok()?).ok()?;
     let set: HashSet<usize> = src.pages.iter().map(|p| p.page).collect();
     let items = items_of(&src, &set, figure);
     let done: BTreeMap<String, Done> = std::fs::read(dir.join("ban-dich.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -2637,7 +2635,9 @@ fn run_projects(projects: &[duan::Project], cfg_path: Option<&Path>, only: &[Str
                             file = file.replace(".pdf", ".DO-DANG.pdf");
                         }
                         let dst = g.out_dir.join(file);
-                        if let Err(e) = std::fs::copy(&o, &dst) {
+                        let copied = std::fs::copy(&o, &dst);
+                        live::set_pdf(&name, if copied.is_ok() { &dst } else { &o });
+                        if let Err(e) = copied {
                             say!("Không chép được bản dịch của {name} vào {} ({e}) — đang mở file đó? Bản gốc: {}", dst.display(), o.display());
                         }
                         st.pdf = Some(dst.display().to_string());
@@ -2770,6 +2770,8 @@ fn run_projects(projects: &[duan::Project], cfg_path: Option<&Path>, only: &[Str
             thu_muc: work.clone(),
             ngon_ngu: cfg.sach.ngon_ngu.clone(),
             chu_trong_hinh: cfg.sach.chu_trong_hinh,
+            the_loai: Some(cfg.sach.the_loai.clone()),
+            ghi_chu: cfg.sach.ghi_chu.clone(),
         };
         let ctx = live::begin_book(&name, &part.path);
         let (ctx2, pool2, dir2) = (ctx.clone(), pool.clone(), out_dir.clone());
@@ -2885,7 +2887,7 @@ fn du_an_cmd(lenh: Option<DuAnCmd>) -> Result<()> {
                 println!("  nguồn: {}", s.duong_dan.display());
             }
             for b in p.books() {
-                let prog = work_dir_of(Path::new(kho::DEFAULT_WORK), &b.path, &|q| hashes.get(q)).and_then(|d| progress_of(&d, &b.path, cfg.sach.chu_trong_hinh));
+                let prog = work_dir_of(Path::new(kho::DEFAULT_WORK), &b.path, &|q| hashes.get(q)).and_then(|d| progress_of(&d, &b.path, cfg.sach.chu_trong_hinh, &cfg.sach.the_loai));
                 let st = match prog {
                     Some(g) if g.xong => "xong".to_string(),
                     Some(g) if g.doan > 0 => format!("{}%", g.da_dich * 100 / g.doan),
@@ -3001,7 +3003,7 @@ fn self_test(path: &Path, no_call: bool) -> Result<()> {
             cont: false,
         },
     ];
-    let system = system_prompt(&cfg.sach.ngon_ngu);
+    let system = theloai::Voice::new(&cfg.sach.the_loai, &cfg.sach.ghi_chu)?.system_prompt(&cfg.sach.ngon_ngu);
     let user = user_message(&items, "", "");
     let results: Vec<(String, Result<claude::Reply, claude::CallError>)> = std::thread::scope(|sc| {
         let hs: Vec<_> = agents
@@ -3056,6 +3058,22 @@ fn self_test(path: &Path, no_call: bool) -> Result<()> {
     Ok(())
 }
 
+fn genre_cmd(id: Option<&str>, new: Option<&str>, lang: &str) -> Result<()> {
+    if let Some(name) = new {
+        let (id, path) = theloai::create(name, id.unwrap_or("tong-quat"))?;
+        println!("Đã tạo thể loại \"{id}\": {}\nSửa file đó bằng Notepad, rồi chọn thể loại này trong tab 2.", path.display());
+    } else if let Some(id) = id {
+        println!("{}", theloai::Voice::new(id, "")?.system_prompt(lang));
+    } else {
+        println!("Thể loại sách (đặt ở tab 2, hoặc the_loai trong cau-hinh.toml, hoặc --the-loai):");
+        for (id, name, about) in theloai::list() {
+            println!("  {id:<14} {name} — {about}");
+        }
+        println!("Của riêng bạn: {}\nTạo mới: pdf2pdf the-loai van-hoc --tao \"Kiếm hiệp\"", theloai::user_dir().display());
+    }
+    Ok(())
+}
+
 // ---------- main ----------
 
 fn main() -> Result<()> {
@@ -3067,9 +3085,9 @@ fn main() -> Result<()> {
             let mut done = load_done(&book);
             let n = recover_answers(&book, &src, c.chu_trong_hinh, &mut done, &c.ngon_ngu);
             if n > 0 {
-                write_atomic(&book.p("ban-dich.json"), &serde_json::to_vec(&done)?)?;
+                write_atomic(&book.t("ban-dich.json"), &serde_json::to_vec(&done)?)?;
             }
-            println!("Lấy lại {n} bản dịch từ {}.", book.p("tra-loi").display());
+            println!("Lấy lại {n} bản dịch từ {}.", book.t("tra-loi").display());
         }
         Cmd::Tach { c, lo } => {
             let book = Book::open(&c)?;
@@ -3094,7 +3112,7 @@ fn main() -> Result<()> {
                 println!("Trang scan: {scans:?}");
             }
         }
-        Cmd::Dich { c, ai, model, lo, song_song, gioi_han_giay, tu_dien, chuong_trinh, dung_api_key, thu, suy_nghi, khuon_json, khong_rut_gon, khong_dung, khong_scan, cau_hinh } => {
+        Cmd::Dich { mut c, ai, model, lo, song_song, gioi_han_giay, tu_dien, chuong_trinh, dung_api_key, thu, suy_nghi, khuon_json, khong_rut_gon, khong_dung, khong_scan, cau_hinh } => {
             let mut cfg = match &cau_hinh {
                 Some(p) => config::load(p)?,
                 None => {
@@ -3118,6 +3136,13 @@ fn main() -> Result<()> {
             };
             if !tu_dien.is_empty() {
                 cfg.sach.tu_dien = tu_dien;
+            }
+            // On the command line or in the settings file; the command line wins.
+            if c.the_loai.is_none() {
+                c.the_loai = Some(cfg.sach.the_loai.clone());
+            }
+            if c.ghi_chu.trim().is_empty() {
+                c.ghi_chu = cfg.sach.ghi_chu.clone();
             }
             cfg.sach.viet_gon &= !khong_rut_gon;
             cfg.sach.doc_trang_scan &= !khong_scan;
@@ -3159,6 +3184,7 @@ fn main() -> Result<()> {
             let (reg, _) = config::Registry::load(&config::registry_path())?;
             hanmuc::print_report(&reg.ai);
         }
+        Cmd::TheLoai { ma, tao, ngon_ngu } => genre_cmd(ma.as_deref(), tao.as_deref(), &ngon_ngu)?,
         Cmd::KiemTra { thu_muc_sach, cau_hinh, khong_goi } => {
             let path = cau_hinh.unwrap_or_else(|| thu_muc_sach.join(config::FILE_NAME));
             self_test(&path, khong_goi)?;
@@ -3168,19 +3194,19 @@ fn main() -> Result<()> {
             let log = Log::open(&book.p("nhat-ky.jsonl"))?;
             let src = extract(&book, &c, 80, None)?;
             let pages = parse_pages(c.trang.as_deref(), src.total_pages)?;
-            let gl = load_glossary(&tu_dien)?;
+            let gl = load_glossary(&tu_dien, c.genre())?;
             rebuild(&book, &src, &pages, &c, &gl, song_ngu, !ca_cuon, &log)?;
         }
         Cmd::Xem { c, ti_le } => {
             let book = Book::open(&c)?;
             // The selection's own file if there is one, else the whole book.
-            let full = book.p(&format!("{}.{}.pdf", book.stem, c.ngon_ngu));
+            let full = book.t(&format!("{}.{}.pdf", book.stem, c.ngon_ngu));
             let total = render::page_count(&book.bytes)?;
-            let part = book.p(&out_name(&book.stem, &c.ngon_ngu, &parse_pages(c.trang.as_deref(), total)?, total));
+            let part = book.t(&out_name(&book.stem, &c.ngon_ngu, &parse_pages(c.trang.as_deref(), total)?, total));
             let out = if part.exists() { part } else { full };
             let vi = std::fs::read(&out).with_context(|| format!("chưa có {} — chạy `dung` trước", out.display()))?;
             let total = render::page_count(&vi)?;
-            let dir = book.p("xem");
+            let dir = book.t("xem");
             claude::ensure_dir(&dir)?;
             for p in parse_pages(c.trang.as_deref(), total)? {
                 std::fs::write(dir.join(format!("trang-{:04}-dich.png", p + 1)), render::render_png(&vi, p, ti_le)?)?;
@@ -3304,6 +3330,7 @@ mod tests {
 
     #[test]
     fn system_prompt_is_stable_between_calls() {
-        assert_eq!(system_prompt("vi"), system_prompt("vi"));
+        let p = || theloai::Voice::new("van-hoc", "Tom: cậu").unwrap().system_prompt("vi");
+        assert_eq!(p(), p());
     }
 }

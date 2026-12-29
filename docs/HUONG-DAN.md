@@ -370,6 +370,7 @@ nhiều, **Ra**), danh sách sách và nhật ký. Phím:
 | `P` / Space | Tạm dừng / chạy tiếp: không gửi lượt mới, lượt đang chạy vẫn **chờ về và được lưu**. Thanh trên báo khi không còn lượt nào đang chạy (an toàn để đóng). |
 | `S` | Dừng êm: chờ mọi lượt đang chạy về (lưu hết) rồi kết thúc. Bấm lại để hủy. |
 | `Ctrl+C` / `Q` | Lần 1 = dừng êm; lần 2 = thoát ngay (mất các lượt đang chạy, phần đã về vẫn còn). |
+| Bấm chuột vào sách `✓` / `↑` `↓` rồi `Enter` | Mở bản dịch đã xong bằng trình đọc PDF; việc dịch vẫn chạy. |
 | `↑` `↓` rồi `X` | Bỏ / lấy lại một sách trong danh sách. Sách đang dịch: chờ lượt đang chạy về rồi sang sách sau (lần sau dịch tiếp chỗ dở). |
 | `C` | Mở màn hình cài đặt ở cửa sổ mới. |
 
@@ -490,6 +491,25 @@ Sách in từng chương riêng (mỗi chương một bộ phông) thì kiểu c
 ai_xem_mau = true   # false = chỉ thống kê + mục lục
 so_trang_mau = 10   # 1–20 trang
 ```
+
+### 9.2c Thể loại sách và ghi chú (`[sach] the_loai`, `ghi_chu`)
+
+Thể loại quyết định vai của AI, văn phong, những gì phải giữ nguyên và câu mẫu. Cách trả JSON, mã đoạn, độ dài và
+kiểm số liệu giống nhau ở mọi thể loại.
+
+```powershell
+pdf2pdf the-loai                                 # danh sách
+pdf2pdf the-loai van-hoc                         # xem đúng lời dặn gửi cho AI
+pdf2pdf the-loai van-hoc --tao "Kiếm hiệp"       # chép ra thể loại riêng để sửa
+pdf2pdf dich sach.pdf --the-loai van-hoc --ghi-chu "Tom – Lan: cậu – tớ" --trang 1-5
+```
+
+- Thể loại riêng: `the-loai/<mã>.toml` cạnh chương trình. Trùng mã có sẵn = thay cái có sẵn; mục bỏ trống lấy
+  của `tong-quat`.
+- Bản dịch mỗi thể loại nằm riêng: `y-khoa` ở thư mục sách như trước, loại khác ở `the-loai-<mã>/` trong đó.
+- Sửa file thể loại hoặc `ghi_chu` chỉ áp dụng cho đoạn **chưa dịch**.
+- Từ điển mặc định: `y-khoa` → `glossary/*.tsv`; loại khác → `glossary/<mã>/*.tsv` (chưa có thì không dùng từ điển).
+- Các lô được dịch song song nên AI không nhớ xưng hô từ chương trước: với truyện, hãy ghi vào `ghi_chu`.
 
 ### 9.3 Giới hạn sức máy (`[may] phan_tram`)
 

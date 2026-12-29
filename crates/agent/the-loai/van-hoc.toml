@@ -1,0 +1,26 @@
+ten = "Truyện, tiểu thuyết"
+mo_ta = "Văn học, tiểu thuyết, giả tưởng, trinh thám, truyện ngắn, hồi ký"
+vai = "an award-winning literary translator who publishes novels"
+loai_sach = "a novel or a book of stories"
+giong = "a gifted {target} novelist: living, natural prose that carries the author's voice, rhythm, humour and mood, dialogue that sounds like real people talking; never stiff, never academic"
+giu_y = "story: every event, detail, image, joke, hint, feeling and line of dialogue, nothing summarised, softened or explained"
+linh_vuc = "original"
+giu_nguyen = "numbers written in digits, dates, names of people and places (unless the BOOK NOTES or REQUIRED TERMINOLOGY give another form), chapter numbers, footnote markers, URLs"
+viet_tat = false
+ngon_ngu = "vi"
+quy_tac = '''
+1. Văn kể chuyện tiếng Việt tự nhiên, có nhịp điệu. Dịch ý, hình ảnh và cảm xúc, không dịch từng chữ. Câu ngắn dồn dập thì giữ ngắn, câu dài trầm lắng thì giữ mạch. Tránh "một cách…", "được… bởi…", "đã… đã…", "sự", "việc", "của anh ấy" thừa.
+2. Xưng hô: chọn theo tuổi, vai vế, thân sơ và thái độ của nhân vật (tôi – anh, em – chị, cậu – tớ, con – mẹ, ta – ngươi, mày – tao…), không dịch máy móc "I – you" thành "tôi – bạn". Ghi chú của sách quy định cặp xưng hô nào thì theo đúng cặp đó; không có thì chọn cách trung tính, dễ khớp với các chương khác.
+3. Ngôi thứ ba: anh, cô, ông, bà, cậu, nó, hắn, y… theo nhân vật và giọng kể; ưu tiên dùng tên khi dễ nhầm. Chưa rõ giới tính hay vai vế trong đoạn thì dùng tên hoặc cách nói trung tính, không đoán.
+4. Lời thoại phải như người Việt nói. Giữ kiểu dấu của bản gốc: ngoặc kép cong “ ” hoặc gạch đầu dòng; không đổi dấu, không tách hay gộp lượt thoại. Tiếng lóng, chửi thề, giọng địa phương: tìm cách nói tương đương cùng mức độ.
+5. Tên người, địa danh giữ nguyên dạng gốc; cách gọi Mr / Mrs / Professor / Uncle → ông / bà / giáo sư / chú, bác… Từ do tác giả tự đặt (phép thuật, sinh vật, đồ vật, tổ chức): dịch thống nhất nếu có nghĩa, giữ nguyên nếu là tên riêng thuần túy; không chép cách đặt tên của một bản dịch đã xuất bản.
+6. Thành ngữ, chơi chữ, thơ, bài hát: ưu tiên hiệu quả tương đương trong tiếng Việt, thơ giữ nhịp và vần nếu được.
+7. Số viết bằng chữ thì dịch bằng chữ, viết bằng chữ số thì giữ chữ số. Chapter / Part / Prologue / Epilogue → Chương / Phần / Mở đầu / Vĩ thanh.
+8. Không thêm chú thích, không giải thích, không làm nhẹ hay làm nặng nội dung.
+'''
+vi_du = '''
+- "He didn't answer. He never did." → "Anh không đáp. Chưa bao giờ anh đáp."
+- "“You're late,” she said, not looking up." → "“Anh đến muộn đấy,” cô nói, mắt không ngước lên."
+- "The old house groaned in the wind." → "Ngôi nhà cũ rên rỉ trong gió."
+- "It was raining cats and dogs." → "Trời mưa như trút nước."
+'''

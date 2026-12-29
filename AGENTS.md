@@ -15,9 +15,9 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
    `--dung-api-key`.
 2. Giữ nguyên số liệu y khoa (số, đơn vị, liều, tên thuốc, trích dẫn). `check::number_diff` kiểm mọi câu
    trả lời; lượt viết gọn không được làm lệch số **tệ hơn** bản cũ.
-3. System prompt (`system_prompt`) phải **giống hệt từng byte** giữa các lần gọi (để trúng prompt cache).
+3. System prompt (`theloai::Voice::system_prompt`) phải **giống hệt từng byte** giữa các lần gọi (để trúng prompt cache).
    Mọi thứ thay đổi theo lô (từ điển, ghi chú gửi lại, lệnh viết gọn) nằm trong tin nhắn người dùng.
-   Đổi prompt → tăng `PROMPT_VERSION`.
+   Đổi prompt → tăng `PROMPT_VERSION`. Prompt `y-khoa` có test băm: thêm thể loại không được làm đổi nó.
 4. Id là khóa của mọi thứ: `"<trang 1-based>.<id khối>"` (trang scan: `"<trang>.s<n>"`). Thông số khối
    (khung, cỡ chữ, số dòng, kiểu) ở `nguon.json` / `nguon-scan.json`; AI chỉ thấy `[KEY|KIND|N] chữ`.
    Mỗi bản dịch lưu băm chữ gốc (`s`): id đổi chữ gốc thì dịch lại, không in nhầm bản dịch cũ.
@@ -63,7 +63,7 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
   thư mục đó là một kho riêng (test). Thiết kế dự án / đóng gói / dịch lại: `docs/THIET-KE-DU-AN.md`.
 - `crates/agent/src/live.rs` — lần chạy đang diễn ra: `say!` (thay `eprintln!`; màn hình chạy → bảng nhật ký,
   console thường → xóa dòng tiến độ trước), dòng tiến độ ghi đè tại chỗ (`tick`), màn hình chạy ratatui trên stderr
-  (`Ctx` = một sách đang làm: tiến độ, bỏ sách, token; luồng nào của sách nào: `enter` / `ctx`; P tạm dừng, S / Ctrl+C dừng êm, X bỏ sách, C mở cài đặt), `Watcher` đọc lại cài đặt → `Pool::apply`, khóa
+  (`Ctx` = một sách đang làm: tiến độ, bỏ sách, token; luồng nào của sách nào: `enter` / `ctx`; P tạm dừng, S / Ctrl+C dừng êm, X bỏ sách, bấm sách ✓ / Enter mở đọc, C mở cài đặt), `Watcher` đọc lại cài đặt → `Pool::apply`, khóa
   `da-dich/.dang-chay.json`. `pool::run` chỉ xét `halt` / `paused` trước khi lấy việc: lượt đã gửi luôn được chờ về.
 - `crates/agent/src/pool.rs` — nhiều AI ("làn") dịch song song từ một hàng đợi chung; giới hạn từng làn
   (song song, /phút, token/phút, /ngày, lô tối đa, dự phòng); `weigh` = chia việc theo hạn mức còn lại; nhiều sách
@@ -74,6 +74,9 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 - `crates/agent/src/claude.rs` — `Agent`: gọi Claude / Codex / Gemini CLI, API kiểu OpenAI (qua `curl`, khóa đi
   qua stdin), chương trình bất kỳ (`lenh`); kèm ảnh; đọc token; phân loại lỗi (hết hạn mức / quá tải / thường).
 - `crates/agent/src/scan.rs` — trang scan: ảnh → AI → khối có khung + bản dịch → `PageResult` dựng trang sạch.
+- `crates/agent/src/theloai.rs` — thể loại sách (`[sach] the_loai`, `ghi_chu`): `Voice` = prompt dịch / scan / viết gọn.
+  Có sẵn: `y-khoa` (trong mã) + `crates/agent/the-loai/*.toml` (nhúng); của người dùng: `<home>/the-loai/*.toml`.
+  Thể loại khác `y-khoa` giữ bản dịch riêng ở `<thư mục sách>/the-loai-<mã>/` (`Book::t`). `pdf2pdf the-loai`.
 - `crates/agent/src/check.rs` — kiểm số liệu.
 - `docs/HUONG-DAN.md` — hướng dẫn từng bước, nhật ký, token, lộ trình; mục 9: file cài đặt, nhiều AI.
 - `docs/SO-TAY-TRA-CUU.md` — sổ tay tra cứu cho người dùng: báo gì → làm gì, mọi cài đặt + mặc định, cách máy tự xử lý.

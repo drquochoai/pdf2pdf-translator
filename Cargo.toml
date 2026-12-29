@@ -3,10 +3,17 @@ resolver = "2"
 members = ["crates/base", "crates/agent"]
 
 [workspace.package]
-version = "3.0.0"
+version = "4.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# Keep target/debug small: line numbers in backtraces, no full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

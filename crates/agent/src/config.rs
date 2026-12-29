@@ -61,6 +61,9 @@ pub struct Sach {
     /// book with the others left as they are (false).
     pub chi_xuat_trang_chon: bool,
     pub ngon_ngu: String,
+    /// Genre id (see `theloai.rs`) and the owner's notes for the AI.
+    pub the_loai: String,
+    pub ghi_chu: String,
     pub chu_trong_hinh: bool,
     pub doc_trang_scan: bool,
     pub viet_gon: bool,
@@ -84,6 +87,8 @@ impl Default for Sach {
             trang: String::new(),
             chi_xuat_trang_chon: true,
             ngon_ngu: "vi".into(),
+            the_loai: crate::theloai::DEFAULT.into(),
+            ghi_chu: String::new(),
             chu_trong_hinh: false,
             doc_trang_scan: true,
             viet_gon: true,
@@ -299,6 +304,10 @@ fn validate(c: &Config) -> Result<()> {
     }
     if c.dich.lo < 500 {
         bail!("[dich] lo = {} — quá nhỏ (nên 3000–12000)", c.dich.lo);
+    }
+    let n = c.sach.ghi_chu.chars().count();
+    if n > crate::theloai::MAX_NOTES {
+        bail!("[sach] ghi_chu dài {n} ký tự — tối đa {} (tên riêng nhiều thì đưa vào từ điển .tsv)", crate::theloai::MAX_NOTES);
     }
     Ok(())
 }
@@ -588,8 +597,11 @@ pub fn summary(c: &Config) -> String {
         format!("{} (PDF cả cuốn)", c.sach.trang)
     };
     let mut s = format!(
-        "  Sách: {files} · trang: {pages} · ngôn ngữ: {} · dùng tối đa {}% máy\n  AI:",
-        c.sach.ngon_ngu, c.may.phan_tram
+        "  Sách: {files} · trang: {pages} · ngôn ngữ: {} · thể loại: {}{} · dùng tối đa {}% máy\n  AI:",
+        c.sach.ngon_ngu,
+        c.sach.the_loai,
+        if c.sach.ghi_chu.trim().is_empty() { "" } else { " (có ghi chú riêng)" },
+        c.may.phan_tram
     );
     if !c.sach.tai_khoan.is_empty() {
         s.push_str(" (riêng sách này)");
@@ -652,6 +664,7 @@ mod tests {
         let c = parse(TEMPLATE).unwrap();
         assert_eq!(c.may.phan_tram, 90);
         assert!(c.ai.is_empty() && c.sach.tai_khoan.is_empty());
+        assert!(c.sach.the_loai == "y-khoa" && c.sach.ghi_chu.is_empty());
     }
 
     #[test]
