@@ -345,6 +345,41 @@ style and the examples, never the JSON format, the numbers or the length rule):\
         s
     }
 
+    /// The prompt for text, Markdown and subtitle files (`tep.rs`): no page,
+    /// no box, so nothing about lengths and kinds; short, and one for all of
+    /// them, so small files can share a call.
+    pub fn light_prompt(&self, lang: &str) -> String {
+        let target = page::language_name(lang);
+        let g = &self.g;
+        let fill = |s: &str| s.trim().replace("{target}", target);
+        let mut s = format!(
+            "You are {} in {target}. Each line `[n] text` is a passage of a document or a subtitle, in reading order. \
+Answer ONLY with the same lines, `[n] {target} text`, one for EVERY n.
+
+Rules:
+- One passage in, one passage out; never merge, split or move text between lines, also when a sentence runs on.
+- Write as {}; never word-by-word. Keep the full {}.
+- Keep EXACTLY: {}. Decimal commas are allowed where {target} uses them.
+- Markers <1>, <2> stand for links, code or tags: keep each once, at its place in the sentence. \
+`<1>words</1>` is formatted text: translate the words, keep the pair around them. Keep Markdown \
+signs (** * _ [ ]) around the matching words and every | of a table row.
+- Names, references and code: unchanged. No line breaks, no notes. Use REQUIRED TERMINOLOGY when given.
+- Translate also fragments; never refuse, ask or comment.
+",
+            fill(&g.vai),
+            fill(&g.giong),
+            fill(&g.giu_y),
+            fill(&g.giu_nguyen)
+        );
+        if let Some(g) = self.style(lang).filter(|g| !g.quy_tac.trim().is_empty()) {
+            s.push_str(&format!("\nHOUSE STYLE (nothing here about lengths or boxes applies):\n{}\n", g.quy_tac.trim()));
+        }
+        if !self.notes.is_empty() {
+            s.push_str(&format!("\nNOTES from the reader (override the house style, never the line format or the numbers):\n{}\n", self.notes));
+        }
+        s
+    }
+
     /// Prompt for a scanned page: the picture is read and translated at once.
     pub fn scan_prompt(&self, lang: &str, kinds: &str) -> String {
         let med = self.g.id == DEFAULT;

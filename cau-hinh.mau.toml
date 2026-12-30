@@ -22,7 +22,7 @@
 # ----------------------------------------------------------------------------
 [sach]
 # ----------------------------------------------------------------------------
-# File nào cần dịch. [] = mọi file PDF trong thư mục này.
+# File nào cần dịch. [] = mọi sách của dự án (thư mục nguồn: PDF, DOCX, PPTX, EPUB, SRT, VTT; file TXT, MD, HTML phải thêm đích danh).
 # Ví dụ chỉ dịch 2 cuốn:   tep = ["noi-khoa.pdf", "ngoai-khoa.pdf"]
 tep = []
 
@@ -31,7 +31,7 @@ tep = []
 toi_da_trang = 0
 toi_da_mb = 0
 
-# Trang nào. "" = cả cuốn.  Ví dụ "1-20,35,40-42"  (áp dụng cho mọi file ở trên)
+# Trang nào. "" = cả cuốn.  Ví dụ "1-20,35,40-42"  (áp dụng cho mọi PDF ở trên; loại file khác luôn dịch cả file)
 trang = ""
 
 # Khi chỉ dịch vài trang (trang khác ""): true = PDF kết quả CHỈ gồm các trang đó (gọn, hay dùng khi thử);
@@ -44,7 +44,7 @@ ngon_ngu = "vi"
 # Thể loại sách: quyết định văn phong, xưng hô, thuật ngữ. Có sẵn:
 #   "y-khoa"  "van-hoc" (truyện, tiểu thuyết)  "thieu-nhi"  "luat"  "kinh-te"  "khoa-hoc"
 #   "cong-nghe"  "xa-hoi" (lịch sử, triết học)  "ky-nang"  "tong-quat" (sách bất kỳ)
-# Tự tạo thể loại riêng: màn hình cài đặt, tab 2, dòng "Thể loại sách".
+# Tự tạo thể loại riêng: màn hình cài đặt, tab 3, dòng "Thể loại sách".
 # Mỗi thể loại giữ bản dịch riêng: đổi thể loại = dịch lại từ đầu, đổi về thì bản cũ vẫn còn.
 the_loai = "y-khoa"
 
@@ -70,7 +70,7 @@ viet_gon = true
 ai_xem_mau = true
 so_trang_mau = 10
 
-# Thêm trang gốc trước mỗi trang dịch trong PDF kết quả (bản song ngữ).
+# Song ngữ. PDF: thêm trang gốc trước mỗi trang dịch. Phụ đề: giữ câu gốc dưới câu dịch. Word, EPUB, HTML: đoạn dịch dưới đoạn gốc. PPTX, TXT, MD: không áp dụng.
 song_ngu = false
 
 # Từ điển thuật ngữ (.tsv). [] = mọi file .tsv trong thư mục glossary của chương trình.
@@ -102,6 +102,11 @@ gian_cach_khoi_dong_ms = 1500
 # máy còn sức, sách sau được dịch luôn. Đây là số sách mở cùng lúc tối đa. 1 = xong cuốn này mới sang cuốn sau.
 sach_cung_luc = 3
 
+# Khi dịch xong thì máy làm gì:  "khong" = không làm gì · "ngu" = ngủ (sleep) ·
+# "ngu_dong" = ngủ đông (hibernate) · "tat" = tắt máy. Ngủ / tắt là BẮT BUỘC (không chờ chương trình
+# khác), nên hãy lưu việc đang làm. Có đếm ngược 60 giây, bấm phím bất kỳ để hủy.
+khi_xong = "khong"
+
 
 # ----------------------------------------------------------------------------
 [dich]
@@ -127,6 +132,10 @@ khuon_json = false
 # cứ kiem_lai_phut phút thử lại một lần. false = AI hết hạn mức thì nghỉ tới hết lần chạy.
 cho_han_muc = true
 kiem_lai_phut = 30
+
+# Sách chưa xong (mất mạng, AI quá tải, AI trả lời hỏng…) thì tự chạy lại phần còn thiếu cho tới khi
+# xong. Chỉ dừng khi cần bạn xử lý (chưa đăng nhập, mất file gốc…) hoặc thử lại mãi không thêm được gì.
+tu_chay_lai = true
 
 # Giữ biến API key trong máy cho Claude/Codex/Gemini CLI (= trả tiền theo API
 # thay vì gói thuê bao). Để false nếu bạn dùng gói thuê bao.

@@ -9,6 +9,7 @@
 //! The work of each book stays in the store by its hash (`kho`), so a book in
 //! two projects, renamed or moved, is translated once.
 
+use crate::tep;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +34,7 @@ pub struct Meta {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct Source {
-    /// A folder (its PDFs) or one PDF file.
+    /// A folder (its PDFs and subtitles) or one file (`tep::Fmt`).
     pub duong_dan: PathBuf,
     /// A folder: its sub-folders too.
     pub thu_muc_con: bool,
@@ -69,10 +70,6 @@ pub fn root() -> PathBuf {
 fn canon(p: &Path) -> PathBuf {
     let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\").to_string())
-}
-
-fn is_pdf(p: &Path) -> bool {
-    p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
 }
 
 pub fn is_project(dir: &Path) -> bool {
@@ -206,14 +203,14 @@ impl Project {
         self.books().into_iter().find(|b| b.key == key)
     }
 
-    /// A folder or PDF dropped in / pasted. Returns what happened.
+    /// A folder or file dropped in / pasted. Returns what happened.
     pub fn add_source(&mut self, path: &Path) -> Result<String> {
         let path = canon(path);
         if !path.exists() {
             bail!("không thấy {}", path.display());
         }
-        if path.is_file() && !is_pdf(&path) {
-            bail!("{} không phải file PDF", path.display());
+        if path.is_file() && !tep::supported(&path) {
+            bail!("{} không phải loại file dịch được ({})", path.display(), tep::NAMES);
         }
         if canon(&self.dir).starts_with(&path) || path.starts_with(canon(&self.dir)) {
             bail!("không thêm được thư mục của chính dự án");
@@ -320,7 +317,7 @@ fn walk(base: &Path, d: &Path, deep: bool, skip: &Path, out: &mut Vec<PathBuf>) 
             if deep && n != "da-dich" && !n.starts_with('.') && n != "work" && !n.starts_with("work-") && canon(&p) != *skip {
                 walk(base, &p, deep, skip, out);
             }
-        } else if is_pdf(&p) {
+        } else if tep::auto_picked(&p) {
             if let Ok(rel) = p.strip_prefix(base) {
                 out.push(rel.to_path_buf());
             }
@@ -366,56 +363,64 @@ pub struct Stats {
     pub part: usize,
     pub new: usize,
     pub pages: usize,
+    /// Work done / all of it (`Progress::units`), each file once; books not
+    /// read yet count by their pages.
     pub passages: usize,
     pub translated: usize,
+    /// Being translated right now (in any window).
+    pub running: bool,
     /// Books that are the same file as another one of the project.
     pub same: usize,
     pub last_run: Option<String>,
 }
 
 impl Stats {
+    /// 100 only when every book is finished.
     pub fn pct(&self) -> u32 {
-        if self.passages == 0 {
-            if self.books > 0 && self.done == self.books {
-                100
-            } else {
-                0
-            }
+        if self.books > 0 && self.done == self.books {
+            100
         } else {
-            (self.translated * 100 / self.passages) as u32
+            ((self.translated * 100 / self.passages.max(1)) as u32).min(99)
         }
     }
 }
 
 pub fn stats(p: &Project, hashes: &crate::kho::Hashes) -> Stats {
     let cfg = crate::config::parse(&std::fs::read_to_string(p.cfg_path()).unwrap_or_default()).unwrap_or_default();
-    let work = Path::new(crate::kho::DEFAULT_WORK);
-    let mut s = Stats::default();
+    let work = &cfg.sach.thu_muc_lam_viec;
+    let mut s = Stats { running: crate::live::running_elsewhere(&p.out_root()).is_some(), ..Default::default() };
     let mut docs = HashSet::new();
+    // Books with known passages: (pages, units); pages of the others.
+    let (mut known, mut unknown) = ((0, 0), 0);
     for b in p.books() {
         s.books += 1;
-        let h = hashes.get(&b.path);
-        if let Some(h) = &h {
-            if !docs.insert(h.clone()) {
-                s.same += 1;
-            }
-        }
-        s.pages += hashes.pages(&b.path).unwrap_or(0);
-        let prog = crate::work_dir_of(work, &b.path, &|q| hashes.get(q)).and_then(|d| crate::progress_of(&d, &b.path, cfg.sach.chu_trong_hinh, &cfg.sach.the_loai));
-        match prog {
-            Some(g) if g.xong => {
-                s.done += 1;
-                s.passages += g.doan;
-                s.translated += g.doan;
-            }
-            Some(g) if g.da_dich > 0 => {
-                s.part += 1;
-                s.passages += g.doan;
-                s.translated += g.da_dich;
-            }
+        let twin = hashes.get(&b.path).is_some_and(|h| !docs.insert(h));
+        s.same += twin as usize;
+        let pages = hashes.pages(&b.path).unwrap_or(0);
+        s.pages += pages;
+        // The same rule as the book list (tab 4).
+        let i = crate::ui::pdf_info(&b.path, &p.out_dir(&b), work, &cfg.sach, &|q| hashes.get(q));
+        let done = i.state == crate::ui::PdfState::Done;
+        match i.state {
+            crate::ui::PdfState::Done => s.done += 1,
+            crate::ui::PdfState::Part(..) => s.part += 1,
             _ => s.new += 1,
         }
+        if twin {
+            continue;
+        }
+        match i.units {
+            Some((n, all)) if all > 0 => {
+                s.passages += all;
+                s.translated += if done { all } else { n.min(all) };
+                known = (known.0 + pages.max(1), known.1 + all);
+            }
+            _ if done => {}
+            _ => unknown += pages.max(1),
+        }
     }
+    // About ten passages a page when no book tells.
+    s.passages += if known.0 > 0 { unknown * known.1 / known.0 } else { unknown * 10 };
     s.last_run = std::fs::read(p.out_root().join("thong-ke.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -436,6 +441,14 @@ pub mod tests {
         std::fs::create_dir_all(&t).unwrap();
         std::env::set_var("PDF2PDF_HOME", &t);
         t
+    }
+
+    #[test]
+    fn a_hundred_percent_means_every_book() {
+        let s = Stats { books: 2, done: 1, passages: 500, translated: 500, ..Default::default() };
+        assert_eq!(s.pct(), 99);
+        assert_eq!(Stats { done: 2, ..s }.pct(), 100);
+        assert_eq!(Stats::default().pct(), 0);
     }
 
     #[test]

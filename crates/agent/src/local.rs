@@ -77,7 +77,7 @@ pub fn ensure(a: &AiCfg) -> Result<()> {
     let args = start_args(a);
     let exe = find_prog(&args[0]).with_context(|| {
         format!(
-            "chưa cài {} — mở DICH-SACH.bat, tab 4 Mở nhanh → \"Cài / cập nhật công cụ AI\" → llama.cpp (hoặc: winget install llama.cpp)",
+            "chưa cài {} — mở DICH-SACH.bat, tab 5 Mở nhanh → \"Cài / cập nhật công cụ AI\" → llama.cpp (hoặc: winget install llama.cpp)",
             args[0]
         )
     })?;

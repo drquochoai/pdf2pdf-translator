@@ -47,6 +47,140 @@ impl Drop for KeepAwake {
     }
 }
 
+/// What the PC does once a run has ended (`[may] khi_xong`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AfterRun {
+    Nothing,
+    Sleep,
+    Hibernate,
+    Shutdown,
+}
+
+impl AfterRun {
+    pub const ALL: [AfterRun; 4] = [AfterRun::Nothing, AfterRun::Sleep, AfterRun::Hibernate, AfterRun::Shutdown];
+    pub fn key(self) -> &'static str {
+        match self {
+            AfterRun::Nothing => "khong",
+            AfterRun::Sleep => "ngu",
+            AfterRun::Hibernate => "ngu_dong",
+            AfterRun::Shutdown => "tat",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<AfterRun> {
+        AfterRun::ALL.into_iter().find(|a| a.key() == k.trim())
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            AfterRun::Nothing => "không làm gì",
+            AfterRun::Sleep => "ngủ (sleep)",
+            AfterRun::Hibernate => "ngủ đông",
+            AfterRun::Shutdown => "tắt máy",
+        }
+    }
+    pub fn next(self) -> AfterRun {
+        let i = AfterRun::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        AfterRun::ALL[(i + 1) % AfterRun::ALL.len()]
+    }
+}
+
+/// Set (or in tests): `power_down` only tells what it would do.
+pub const NO_POWER_ENV: &str = "PDF2PDF_KHONG_TAT";
+
+/// Sleep, hibernate or shut down now, without asking other programs.
+/// Returns what was done.
+pub fn power_down(a: AfterRun) -> anyhow::Result<String> {
+    if a == AfterRun::Nothing {
+        return Ok(String::new());
+    }
+    if cfg!(test) || std::env::var_os(NO_POWER_ENV).is_some() {
+        return Ok(format!("(thử: máy sẽ {})", a.label()));
+    }
+    power::down(a)
+}
+
+#[cfg(windows)]
+mod power {
+    use super::AfterRun;
+    use anyhow::{bail, Result};
+
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn SetSuspendState(hibernate: u8, force: u8, no_wake_events: u8) -> u8;
+        fn IsPwrSuspendAllowed() -> u8;
+        fn IsPwrHibernateAllowed() -> u8;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlAdjustPrivilege(privilege: u32, enable: u8, thread: u8, was: *mut u8) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(wnd: isize, msg: u32, w: usize, l: isize) -> i32;
+    }
+    const SE_SHUTDOWN: u32 = 19;
+
+    fn suspend(hibernate: bool) -> Result<()> {
+        let mut was = 0u8;
+        // SAFETY: plain calls; the privilege is needed by SetSuspendState.
+        let ok = unsafe {
+            RtlAdjustPrivilege(SE_SHUTDOWN, 1, 0, &mut was);
+            SetSuspendState(hibernate as u8, 1, 0)
+        };
+        if ok == 0 {
+            bail!("Windows từ chối: {}", std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn down(a: AfterRun) -> Result<String> {
+        match a {
+            AfterRun::Nothing => {}
+            AfterRun::Shutdown => {
+                let out = std::process::Command::new("shutdown").args(["/s", "/f", "/t", "5"]).output()?;
+                if !out.status.success() {
+                    bail!("lệnh shutdown lỗi (mã {:?})", out.status.code());
+                }
+            }
+            AfterRun::Hibernate => {
+                // SAFETY: no arguments.
+                if unsafe { IsPwrHibernateAllowed() } == 0 {
+                    bail!("máy này đang tắt chế độ ngủ đông (bật: mở PowerShell quyền quản trị, gõ powercfg /hibernate on)");
+                }
+                suspend(true)?;
+            }
+            AfterRun::Sleep => {
+                // SAFETY: no arguments.
+                if unsafe { IsPwrSuspendAllowed() } != 0 {
+                    suspend(false)?;
+                } else {
+                    // Modern Standby (S0) only: such a PC goes to sleep when its
+                    // screen turns off. HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, off.
+                    // SAFETY: a posted message, nothing shared.
+                    if unsafe { PostMessageW(0xffff, 0x0112, 0xF170, 2) } == 0 {
+                        bail!("không tắt được màn hình: {}", std::io::Error::last_os_error());
+                    }
+                }
+            }
+        }
+        Ok(format!("Đã ra lệnh: {}.", a.label()))
+    }
+}
+
+#[cfg(not(windows))]
+mod power {
+    use super::AfterRun;
+    pub fn down(a: AfterRun) -> anyhow::Result<String> {
+        let args: &[&str] = match a {
+            AfterRun::Shutdown => &["poweroff"],
+            AfterRun::Hibernate => &["hibernate"],
+            _ => &["suspend"],
+        };
+        let ok = std::process::Command::new("systemctl").args(args).status()?.success();
+        anyhow::ensure!(ok, "systemctl {} lỗi", args[0]);
+        Ok(format!("Đã ra lệnh: {}.", a.label()))
+    }
+}
+
 pub fn cores() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
 }

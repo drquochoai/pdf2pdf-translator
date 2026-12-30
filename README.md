@@ -2,6 +2,8 @@
 
 **Dịch nguyên một cuốn sách PDF sang ngôn ngữ khác mà vẫn giữ y nguyên trang sách (hình, bảng, bố cục).**
 PDF vào, PDF ra. Dùng tài khoản AI bạn đã có (Claude, ChatGPT/Codex, Gemini), không cần biết lập trình.
+Dịch được cả Word (DOCX), PowerPoint (PPTX), EPUB, HTML, phụ đề (SRT, VTT), file chữ (TXT) và Markdown (MD), giữ nguyên cấu trúc file.
+Dịch xong có **bảng từ**: sửa một thuật ngữ, cả sách được cập nhật trong vài giây, không tốn AI.
 
 *Translate a whole PDF book into another language, keeping every page layout. PDF in, PDF out.*
 
@@ -37,20 +39,21 @@ Gõ `claude` rồi Enter, chọn **đăng nhập bằng tài khoản Claude**. X
 Mở thư mục vừa giải nén, vào thư mục **`sach`**, chép file PDF cần dịch vào đó.
 
 **Bước 4. Bấm đúp `DICH-SACH.bat`**
-Cửa sổ đen hiện ra. Gõ `t` rồi Enter để **kiểm tra** AI có chạy không (thấy PASS là được).
-Sau đó bấm **Enter** để dịch. Cứ để máy chạy, không cần làm gì.
+Màn hình cài đặt hiện ra. Bấm **F6** để **kiểm tra** AI có chạy không (thấy PASS là được).
+Sau đó bấm **F5** để dịch. Cứ để máy chạy, không cần làm gì.
+(Cửa sổ báo LỖI: xem file `nhat-ky-loi.txt` cạnh `DICH-SACH.bat`.)
 
 **Bước 5. Lấy sách đã dịch**
-Dịch xong, thư mục **`sach\da-dich`** tự mở ra. Sách tiếng Việt có tên dạng `ten-sach.vi.pdf`.
+Dịch xong, bấm **Enter** để mở thư mục bản dịch. Sách tiếng Việt có tên dạng `ten-sach.vi.pdf`.
 
 > **Tắt máy, cúp điện hay AI báo "hết hạn mức" giữa chừng?** Không mất gì. Đợi một lúc, bấm đúp lại
-> `DICH-SACH.bat`, Enter. Máy dịch tiếp phần còn thiếu, không dịch lại phần đã xong.
+> `DICH-SACH.bat`, F5. Máy dịch tiếp phần còn thiếu, không dịch lại phần đã xong.
 
 ---
 
 ## Đổi ngôn ngữ đích, chọn trang
 
-Bấm đúp `DICH-SACH.bat`: màn hình cài đặt hiện ra (bấm chuột hoặc phím mũi tên, sửa là tự lưu). Tab **2 Phiên, Phần cứng & Dịch**:
+Bấm đúp `DICH-SACH.bat`: màn hình cài đặt hiện ra (bấm chuột hoặc phím mũi tên, sửa là tự lưu). Tab **3 Phiên, Phần cứng & Dịch**:
 
 - **Ngôn ngữ đích**: `vi` tiếng Việt, `en` tiếng Anh, `fr` tiếng Pháp, `ru` tiếng Nga, `de` tiếng Đức…
 - **Trang cần dịch**: trống = cả cuốn; `1,3,5` hoặc `10-20` = chỉ các trang đó. Phần này ra **file riêng**
@@ -59,13 +62,15 @@ Bấm đúp `DICH-SACH.bat`: màn hình cài đặt hiện ra (bấm chuột ho�
 - Có cả Claude lẫn ChatGPT, hay nhiều tài khoản? Tab **Tài khoản AI**: bấm `+ Thêm` hoặc bật ô `[ ]`. Các AI **dịch
   cùng lúc**, nhanh hơn. Tài khoản dùng chung cho mọi thư mục sách.
 
+- Treo máy qua đêm: dòng *Khi dịch xong* = ngủ, ngủ đông hoặc tắt máy. Sách chưa xong thì máy tự chạy lại phần thiếu trước.
+
 Bấm **F6** để kiểm tra, **F5** để dịch.
 
 **Sách gốc** viết bằng tiếng gì cũng được: Anh, Pháp, Nga, Trung, Nhật, Đức…
 **Ngôn ngữ đích** hiện hỗ trợ chữ Latinh, Kirin, Hy Lạp (Việt, Anh, Pháp, Nga, Đức, Tây Ban Nha…).
 Chưa hỗ trợ dịch *sang* tiếng Trung, Nhật, Hàn, Ả Rập.
 Chương trình được tinh chỉnh kỹ nhất cho **sách y khoa, khoa học**: giữ đúng từng con số, đơn vị, liều thuốc.
-Sách loại khác: chọn **Thể loại sách** ở tab 2 (truyện, thiếu nhi, luật, kinh tế, khoa học, công nghệ thông tin,
+Sách loại khác: chọn **Thể loại sách** ở tab 3 (truyện, thiếu nhi, luật, kinh tế, khoa học, công nghệ thông tin,
 lịch sử – xã hội, kỹ năng, tổng quát), hoặc tự tạo thể loại riêng.
 
 ---

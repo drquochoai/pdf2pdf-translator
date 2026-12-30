@@ -10,6 +10,23 @@ pub static SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bol
 pub static SYMBOLS_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Symbols-Regular.ttf");
 pub static SYMBOLS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Symbols-Bold.ttf");
 
+/// odt-agent: LaTeX's maths letters (𝑝 𝑑 𝛼 𝐼, U+1D400…), big brackets and rare
+/// operators: a subset of STIX Two Math. Last resort, after the symbols font.
+pub static MATH: &[u8] = include_bytes!("../../../assets/fonts/Math-Regular.ttf");
+
+pub fn math() -> &'static Metrics {
+    static M: std::sync::OnceLock<Metrics> = std::sync::OnceLock::new();
+    M.get_or_init(|| Metrics::plain(MATH))
+}
+
+/// Which font draws a piece of a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Text,
+    Symbols,
+    Math,
+}
+
 /// Metrics of the symbols font (regular / bold).
 pub fn symbols(bold: bool) -> &'static Metrics {
     static M: std::sync::OnceLock<[Metrics; 2]> = std::sync::OnceLock::new();
@@ -84,9 +101,10 @@ impl Metrics {
             let adv = match self.face.glyph_index(ch) {
                 Some(g) => self.face.glyph_hor_advance(g).unwrap_or(0) as f32 / self.upem,
                 None if is_combining(ch) => 0.0,
-                None => match self.symbols.filter(|s| s.has(ch)) {
-                    Some(s) => s.width(ch.encode_utf8(&mut [0; 4])),
-                    None => self.fallback_adv as f32 / self.upem,
+                None => match self.face_of(ch) {
+                    Face::Symbols => self.symbols.unwrap().width(ch.encode_utf8(&mut [0; 4])),
+                    Face::Math => math().width(ch.encode_utf8(&mut [0; 4])),
+                    Face::Text => self.fallback_adv as f32 / self.upem,
                 },
             };
             total += adv;
@@ -99,16 +117,49 @@ impl Metrics {
         self.face.glyph_index(ch).is_some()
     }
 
-    /// `s` cut into pieces: (text, from the symbols font?).
-    pub fn runs<'a>(&self, s: &'a str) -> Vec<(&'a str, bool)> {
-        let Some(sym) = self.symbols else {
-            return vec![(s, false)];
-        };
-        let mut out: Vec<(&'a str, bool)> = Vec::new();
+    /// The font `ch` is drawn from.
+    fn face_of(&self, ch: char) -> Face {
+        match self.symbols {
+            Some(_) if self.has(ch) || is_combining(ch) => Face::Text,
+            Some(s) if s.has(ch) => Face::Symbols,
+            Some(_) if math().has(ch) => Face::Math,
+            _ => Face::Text,
+        }
+    }
+
+    /// `s` with nothing in it that would print as an empty box: a character no
+    /// font has becomes its plain form (ligatures, letterlike variants) or, for
+    /// private-use icons, goes.
+    pub fn drawable(&self, s: &str) -> String {
+        let known = |c: char| c.is_whitespace() || is_combining(c) || self.has(c) || self.face_of(c) != Face::Text;
+        if s.chars().all(known) {
+            return s.to_string();
+        }
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if known(c) {
+                out.push(c);
+                continue;
+            }
+            // U+1D455 is a hole in Unicode's italic letters: its h is ℎ.
+            let plain: String = if c == '\u{1d455}' { "\u{210e}".into() } else { c.to_string().nfkc().collect() };
+            if plain.chars().all(known) {
+                out.push_str(&plain);
+            } else if !matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// `s` cut into pieces, each with the font that has its characters.
+    pub fn runs<'a>(&self, s: &'a str) -> Vec<(&'a str, Face)> {
+        let mut out: Vec<(&'a str, Face)> = Vec::new();
         let mut start = 0;
-        let mut cur: Option<bool> = None;
+        let mut cur: Option<Face> = None;
         for (i, ch) in s.char_indices() {
-            let fb = !self.has(ch) && !is_combining(ch) && sym.has(ch);
+            // An accent stays with its letter, in the letter's font.
+            let fb = if is_combining(ch) { cur.unwrap_or(Face::Text) } else { self.face_of(ch) };
             if cur.is_some_and(|c| c != fb) {
                 out.push((&s[start..i], cur.unwrap()));
                 start = i;
@@ -116,7 +167,7 @@ impl Metrics {
             cur = Some(fb);
         }
         if start < s.len() {
-            out.push((&s[start..], cur.unwrap_or(false)));
+            out.push((&s[start..], cur.unwrap_or(Face::Text)));
         }
         out
     }
@@ -213,7 +264,7 @@ pub fn fit(
     min_ratio: f32,
     align: Align,
 ) -> Fitted {
-    let text = nfc(text);
+    let text = m.drawable(&nfc(text));
     let paragraphs: Vec<Vec<&str>> = text
         .split('\n')
         .map(|p| p.split_whitespace().collect::<Vec<_>>())
@@ -305,6 +356,27 @@ mod tests {
     fn vietnamese_has_glyphs_and_width() {
         let m = Metrics::new(SERIF_REGULAR);
         assert!(m.width("Phẫu thuật động mạch chủ") > 5.0);
+    }
+
+    /// Everything LaTeX papers print has a glyph: no empty boxes.
+    #[test]
+    fn maths_and_greek_are_drawn() {
+        for (bytes, bold) in [(SERIF_REGULAR, false), (SANS_BOLD, true)] {
+            let m = Metrics::with_symbols(bytes, bold);
+            let s = "𝑝 𝑑′ 𝑐 𝛼 𝜌 𝐼² 𝑆𝐷 𝐀 𝔼 ℝ αβγδεζηθικλμνξοπρστυφχψω ΓΔΘΛΞΠΣΦΨΩ ⅠⅡⅢⅣⅤⅩ ⅳ ≤≥≠≈±×÷∓∞∑∏∫√∂∇∈∉⊂∪∩∀∃→←↔⇒⇔ ⎧⎨⎩⎪ ⩽⩾ ₀₁₂ₙ ⁰¹²ⁿ⁻ ‰ ° ℃";
+            for (piece, face) in m.runs(s) {
+                let ok = |c: char| match face {
+                    Face::Text => m.has(c),
+                    Face::Symbols => symbols(bold).has(c),
+                    Face::Math => math().has(c),
+                };
+                for c in piece.chars().filter(|c| !c.is_whitespace()) {
+                    assert!(ok(c), "{c} U+{:04X}", c as u32);
+                }
+            }
+            assert_eq!(m.drawable("(\u{f02a}) 𝑝 < 0,001"), "() 𝑝 < 0,001");
+            assert_eq!(m.drawable("\u{1d455}"), "\u{210e}");
+        }
     }
 
     #[test]

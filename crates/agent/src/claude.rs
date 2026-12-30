@@ -266,6 +266,7 @@ impl Agent {
         }
     }
 
+    /// `schema` = null: the answer is plain `[n] text` lines (no JSON asked for).
     pub fn translate(&self, system: &str, user: &str, schema: &Value) -> Result<Reply, CallError> {
         self.ask(system, user, schema, &[])
     }
@@ -283,7 +284,7 @@ impl Agent {
             Ai::Claude => self.ask_claude(system, user, schema, images),
             Ai::Codex => self.ask_codex(system, user, schema, images),
             Ai::Gemini => self.ask_gemini(system, user, images),
-            Ai::Api => self.ask_api(system, user, images),
+            Ai::Api => self.ask_api(system, user, !schema.is_null(), images),
             Ai::Lenh => self.ask_lenh(system, user, images),
         }
     }
@@ -310,7 +311,7 @@ impl Agent {
             content.push(serde_json::json!({"type": "text", "text": user}));
             serde_json::json!({"type": "user", "message": {"role": "user", "content": content}}).to_string() + "\n"
         };
-        if self.schema {
+        if self.schema && !schema.is_null() {
             cmd.arg("--json-schema").arg(schema.to_string());
         }
         if !self.think {
@@ -445,7 +446,7 @@ impl Agent {
         if !self.model.is_empty() {
             cmd.args(["-m", &self.model]);
         }
-        if self.schema {
+        if self.schema && !schema.is_null() {
             let f = write_if_changed(&self.cwd.join("schema.json"), &schema.to_string())?;
             cmd.arg("--output-schema").arg(f);
         }
@@ -545,7 +546,7 @@ impl Agent {
     /// OpenAI-compatible `POST {url}/chat/completions` through curl. The key
     /// goes in curl's config on stdin (never on the command line, never in a
     /// file); the body is a file in the empty folder, removed afterwards.
-    fn ask_api(&self, system: &str, user: &str, images: &[PathBuf]) -> Result<Reply, CallError> {
+    fn ask_api(&self, system: &str, user: &str, json: bool, images: &[PathBuf]) -> Result<Reply, CallError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         let t0 = Instant::now();
@@ -566,7 +567,7 @@ impl Agent {
             "temperature": 0.2,
             "stream": false,
         });
-        if self.json_mode {
+        if self.json_mode && json {
             body["response_format"] = serde_json::json!({"type": "json_object"});
         }
         let file = self.cwd.join(format!("yeu-cau-{}-{}.json", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -753,12 +754,46 @@ pub fn clean_keys(map: serde_json::Map<String, Value>) -> serde_json::Map<String
     out
 }
 
+/// `[12] text` → (12, text).
+fn numbered(line: &str) -> Option<(&str, &str)> {
+    let (n, t) = line.trim_start().strip_prefix('[')?.split_once(']')?;
+    (!n.is_empty() && n.len() < 6 && n.bytes().all(|c| c.is_ascii_digit()) && !t.starts_with([',', '('])).then(|| (n, t.trim()))
+}
+
+/// An answer of `[n] text` lines (small files). A wrapped line belongs to the
+/// passage above; after an empty line it is a remark of the AI and is dropped.
+fn as_lines(text: &str) -> Option<serde_json::Map<String, Value>> {
+    let mut out = serde_json::Map::new();
+    let mut last: Option<String> = None;
+    for l in text.lines() {
+        if let Some((n, t)) = numbered(l) {
+            out.insert(n.to_string(), Value::String(t.to_string()));
+            last = Some(n.to_string());
+        } else if l.trim().is_empty() || l.trim_start().starts_with("```") {
+            last = None;
+        } else if let Some(Value::String(s)) = last.as_ref().and_then(|k| out.get_mut(k)) {
+            s.push(' ');
+            s.push_str(l.trim());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// An answer that came through but cannot be used (often a refusal of one
+/// passage): the passage's trouble, not the account's (`pool::lane_failed`).
+pub const UNREADABLE: &str = "câu trả lời không phải JSON";
+
 fn as_map(text: &str) -> Result<serde_json::Map<String, Value>, CallError> {
+    if text.lines().find(|l| !l.trim().is_empty() && !l.starts_with("```")).is_some_and(|l| numbered(l).is_some()) {
+        if let Some(m) = as_lines(text) {
+            return Ok(m);
+        }
+    }
     match odt_base::jsonfix::parse_lenient(text) {
         Ok(Value::Object(m)) => Ok(m),
         // The start of the answer goes into the log: a refusal shows as such.
         _ => Err(CallError::Other(format!(
-            "câu trả lời không phải JSON: {}",
+            "{UNREADABLE}: {}",
             text.trim().chars().take(200).collect::<String>().replace('\n', " ")
         ))),
     }
@@ -970,5 +1005,17 @@ mod tests {
     #[test]
     fn curl_values_are_quoted() {
         assert_eq!(curl_q(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
+    }
+
+    #[test]
+    fn numbered_lines_are_read() {
+        let m = as_map("```\n[1] Một | hai\n[2] [cười]\n[3] dài\nnối tiếp {x}\n```\n\nGhi chú của AI").unwrap();
+        assert_eq!(m["1"], "Một | hai");
+        assert_eq!(m["2"], "[cười]");
+        assert_eq!(m["3"], "dài nối tiếp {x}");
+        assert_eq!(m.len(), 3);
+        // JSON answers are read as before; a refusal is still an error.
+        assert_eq!(as_map("{\"1.1\": \"[1] a\"}").unwrap()["1.1"], "[1] a");
+        assert!(as_map("I cannot help with that.").is_err());
     }
 }

@@ -1,6 +1,6 @@
 # Thiết kế: Dự án (bộ sách), kho sách chung, nhận sách trùng, đóng gói, dịch lại
 
-Trạng thái: **đang làm** — bước 1 (kho sách), 2 (dự án + lệnh `du-an`), 3 (tab 0 Dự án trong `giao-dien`,
+Trạng thái: **đang làm** — bước 1 (kho sách), 2 (dự án + lệnh `du-an`), 3 (tab 2 Dự án trong `giao-dien`,
 DICH-SACH.bat chạy theo dự án) xong; các bước sau làm lần lượt (mục 7).
 
 **Người dùng đã chọn** (2026-12):
@@ -76,7 +76,7 @@ bo = false                     # bỏ khỏi lần chạy (vẫn giữ trong d�
 
 ## 2. Màn hình
 
-`giao-dien` có thêm **tab 0 "Dự án"** (đứng đầu):
+`giao-dien` có thêm **tab 2 "Dự án"** (ngay sau tab 1 Tài khoản AI):
 
 ```
  Dự án                       Sách  Xong  Đang dở  Chưa  Trang     Tiến độ           Lần chạy cuối
@@ -86,7 +86,7 @@ bo = false                     # bỏ khỏi lần chạy (vẫn giữ trong d�
  [N] dự án mới  [Enter] mở  [R] đổi tên  [Del] xóa (chỉ xóa dự án, không xóa kho)  [D] dịch nhiều dự án
 ```
 
-- Chọn dự án → các tab 1–4 hiện như bây giờ, nhưng của dự án đó; tab "Chọn sách" thành cây thư mục con
+- Chọn dự án → các tab 3–5 hiện như bây giờ, nhưng của dự án đó; tab "Chọn sách" thành cây thư mục con
   (nhóm) + trạng thái từng sách lấy từ kho. Thêm nguồn: kéo thả thư mục / file vào cửa sổ (đã có cơ chế kéo thả).
 - Thống kê dự án: số sách theo trạng thái, trang, đoạn đã dịch / tổng, token đã dùng, ước tính còn bao lâu
   (theo tốc độ lần chạy cuối).

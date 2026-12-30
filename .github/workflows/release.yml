@@ -28,8 +28,20 @@ jobs:
           Copy-Item DICH-SACH.bat, README.md, HUONG-DAN-NHANH.md, cau-hinh.mau.toml, LICENSE-MIT, LICENSE-APACHE $d/
           Copy-Item scripts/dich-sach.ps1, scripts/cai-dat.ps1 "$d/scripts/"
           Copy-Item glossary, docs -Destination $d -Recurse
+          New-Item -ItemType Directory -Force "$d/licenses" | Out-Null
+          Copy-Item assets/fonts/*.txt "$d/licenses/"
           Set-Content "$d/sach/BO-SACH-PDF-VAO-DAY.txt" "Chép file PDF cần dịch vào thư mục này, rồi bấm đúp DICH-SACH.bat." -Encoding utf8
           Compress-Archive -Path $d -DestinationPath "dist/$name.zip"
+      # The zip as a new PC gets it: DICH-SACH.bat must reach the program.
+      - name: Try the package
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem dist/*.zip) -DestinationPath "$env:RUNNER_TEMP/may moi (1)"
+          $bat = Get-ChildItem "$env:RUNNER_TEMP/may moi (1)" -Recurse -Filter DICH-SACH.bat
+          $env:PDF2PDF_THU = "1"
+          $out = cmd /c "`"$($bat.FullName)`" < nul" | Out-String
+          $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch "OK:") { throw "DICH-SACH.bat does not start from the zip" }
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip

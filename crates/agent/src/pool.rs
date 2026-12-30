@@ -90,6 +90,7 @@ struct LaneState {
     rests: u32,
     busy_rests: u32,
     fail_streak: u32,
+    odd_streak: u32,
     /// When the streak last grew: failures of calls started before it belong
     /// to the same incident (e.g. the PC slept and every running call timed out).
     last_fail: Option<Instant>,
@@ -106,6 +107,19 @@ struct LaneState {
     cache_read: u64,
     cache_write: u64,
     usd: f64,
+}
+
+/// The accounts at the end of a round (`again::Again`).
+#[derive(Clone, Default, Debug)]
+pub struct Health {
+    /// Turned on; of these: out for the run; out for a reason that may pass.
+    pub on: usize,
+    pub off: usize,
+    pub revivable: usize,
+    /// Turned on and reading scanned pages.
+    pub scan: usize,
+    /// Why the (last) account is out.
+    pub reason: String,
 }
 
 /// Sums over every lane since the pool started (a book's share = after − before).
@@ -153,6 +167,11 @@ impl Totals {
 /// 16 min: about half an hour of trying).
 const FAIL_RESTS: u32 = 5;
 
+/// Unusable answers in a row that do not count against an account: every try of
+/// two passages (`main::MAX_TRIES` with the extra rounds; small files go in a
+/// bundle first, then alone).
+const ODD_FREE: u32 = 40;
+
 /// Count a failed call. Calls that were already running when the last failure
 /// was counted are the same incident (one network drop or sleep times out
 /// every running call at once) and do not grow the streak. Four in a row →
@@ -163,6 +182,14 @@ fn lane_failed(name: &str, s: &mut LaneState, started: Instant, msg: &str) {
     }
     let now = Instant::now();
     s.last_fail = Some(now);
+    // One refused passage must not rest an account that works for the others;
+    // an account that answers nothing else still ends up resting.
+    if s.ok > 0 && msg.starts_with(claude::UNREADABLE) && !msg.trim_end().ends_with(':') {
+        s.odd_streak += 1;
+        if s.odd_streak <= ODD_FREE {
+            return;
+        }
+    }
     s.fail_streak += 1;
     if s.fail_streak < 4 {
         return;
@@ -176,6 +203,22 @@ fn lane_failed(name: &str, s: &mut LaneState, started: Instant, msg: &str) {
         let d = Duration::from_secs(60 << (s.fail_rests - 1));
         s.paused_until = Some(now + d);
         crate::say!("[{name}] lỗi 4 lần liên tiếp — nghỉ {} giây rồi thử lại. Lỗi cuối: {}", d.as_secs(), short(msg));
+    }
+}
+
+impl LaneState {
+    /// Out because of errors / overload, not a login or a used up plan.
+    fn may_pass(&self) -> bool {
+        self.off.as_ref().is_some_and(|m| (m.starts_with("lỗi liên tiếp") || m.starts_with("quá tải")) && !claude::is_login_problem(m))
+    }
+    fn wake(&mut self) {
+        self.off = None;
+        self.paused_until = None;
+        self.rests = 0;
+        self.busy_rests = 0;
+        self.fail_rests = 0;
+        self.fail_streak = 0;
+        self.odd_streak = 0;
     }
 }
 
@@ -746,6 +789,34 @@ impl Pool {
         self.lanes().iter().filter(|l| l.is_on()).all(|l| l.st.lock().unwrap().off.is_some())
     }
 
+    pub fn health(&self) -> Health {
+        let mut h = Health::default();
+        for l in self.lanes().iter().filter(|l| l.is_on()) {
+            let s = l.st.lock().unwrap();
+            h.on += 1;
+            h.scan += l.reads_scans() as usize;
+            if let Some(m) = &s.off {
+                h.off += 1;
+                h.revivable += s.may_pass() as usize;
+                h.reason = format!("{}: {}", l.name, short(m));
+            }
+        }
+        h
+    }
+
+    /// Accounts out because of errors or overload may work again.
+    pub fn revive(&self) {
+        for l in &self.lanes() {
+            let mut s = l.st.lock().unwrap();
+            // A new round asks the refused passages again.
+            s.odd_streak = 0;
+            if s.may_pass() {
+                s.wake();
+                crate::say!("[{}] thử lại tài khoản này.", l.name);
+            }
+        }
+    }
+
     /// An account could work right now but no book has a job for it.
     pub fn hungry(&self) -> bool {
         if crate::live::paused() || crate::live::draining() {
@@ -838,13 +909,7 @@ impl Pool {
                             continue;
                         }
                     }
-                    let mut s = l.st.lock().unwrap();
-                    s.off = None;
-                    s.paused_until = None;
-                    s.rests = 0;
-                    s.busy_rests = 0;
-                    s.fail_rests = 0;
-                    s.fail_streak = 0;
+                    l.st.lock().unwrap().wake();
                 }
                 l.on.store(on, Relaxed);
                 said.push(format!("[{}] {}", l.name, if on { "đã bật — nhận việc ngay" } else { "đã tắt — lượt đang chạy vẫn chờ về" }));
@@ -1029,6 +1094,7 @@ impl Pool {
                                 Step::Ok(_) => {
                                     s.ok += 1;
                                     s.fail_streak = 0;
+                                    s.odd_streak = 0;
                                     s.fail_rests = 0;
                                     s.busy_rests = 0;
                                 }
@@ -1293,12 +1359,44 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_passage_does_not_rest_the_account() {
+        let refused = format!("{}: I cannot help", claude::UNREADABLE);
+        let mut s = LaneState { ok: 1, ..Default::default() };
+        for _ in 0..ODD_FREE {
+            lane_failed("a", &mut s, Instant::now(), &refused);
+        }
+        assert!(s.paused_until.is_none() && s.fail_streak == 0);
+        for _ in 0..4 {
+            lane_failed("a", &mut s, Instant::now(), &refused);
+        }
+        assert!(s.paused_until.is_some(), "answers nothing else: rests");
+        // Never a good answer, or an empty one: counted from the start.
+        for (ok, m) in [(0, refused.clone()), (1, format!("{}: ", claude::UNREADABLE))] {
+            let mut s = LaneState { ok, ..Default::default() };
+            for _ in 0..4 {
+                lane_failed("a", &mut s, Instant::now(), &m);
+            }
+            assert!(s.paused_until.is_some());
+        }
+    }
+
+    #[test]
     fn all_lanes_out_stops_with_jobs_left() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let p = pool(vec![lane("a", 1, false), lane("b", 1, true)]);
         assert!(!p.all_out());
         let ok = p.run((0..5).collect(), false, &|_: &Lane, j: u32| Step::Limit(j, "limit".into()));
         assert!(!ok && p.all_out());
+        // A used up plan is not woken up; repeated errors and overload are.
+        assert_eq!((p.health().off, p.health().revivable), (2, 0));
+        let l = &p.lanes()[0];
+        l.st.lock().unwrap().off = Some("lỗi liên tiếp: timeout".into());
+        assert_eq!(p.health().revivable, 1);
+        p.revive();
+        assert!(l.usable() && !p.all_out() && p.health().off == 1);
+        l.st.lock().unwrap().off = Some("lỗi liên tiếp: Not logged in".into());
+        p.revive();
+        assert!(!l.usable());
     }
 
     #[test]

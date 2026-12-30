@@ -21,3 +21,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 toml = "0.8"
 ratatui = "0.30.2"
 toml_edit = "0.20"
+flate2 = "1"

@@ -257,12 +257,18 @@ fn style_of_name(name: &str, weight: f64) -> (bool, bool) {
         || ["bold", "black", "heavy", "semibold", "demi", "extrab", "ultrab"]
             .iter()
             .any(|w| name.contains(w))
-        || matches!(tail, "bd" | "sb" | "bdit" | "sbit" | "blk" | "hv");
+        || matches!(tail, "bd" | "sb" | "bdit" | "sbit" | "blk" | "hv")
+        // odt-agent: LaTeX's own names: LinLibertineTB, LinBiolinumTB(O),
+        // LinLibertineTZ (semibold), CMBX10, SFBX1000, CMSSBX10, NimbusRomNo9L-Medi.
+        || ((name.contains("libertine") || name.contains("biolinum"))
+            && ["tb", "tbo", "tbi", "tz", "tzi"].iter().any(|t| name.ends_with(t)))
+        || ["cmbx", "sfbx", "ecbx", "lmbx", "cmssbx", "cmb10"].iter().any(|w| name.starts_with(w))
+        || tail == "medi" || tail == "mediital";
     let sans = [
         "arial", "helvetica", "sans", "frutiger", "myriad", "univers", "gill", "verdana",
         "tahoma", "calibri", "segoe", "futura", "optima", "avenir", "franklin", "syntax",
         "rotis", "officina", "akzidenz", "trebuchet", "lucida", "dinpro", "din-", "corbel",
-        "candara", "roboto", "opensans", "lato", "source sans", "sourcesans", "meta",
+        "candara", "biolinum", "cmss", "sfss", "lmss", "roboto", "opensans", "lato", "source sans", "sourcesans", "meta",
     ]
     .iter()
     .any(|w| name.contains(w));
@@ -345,6 +351,8 @@ impl Walker<'_> {
         // Pass 1: positions and fates of every show op.
         let mut fates: Vec<Fate> = vec![Fate::Keep; ops.len()];
         let mut chain: Vec<usize> = Vec::new();
+        // odt-agent: TJ operators only partly removed, with what is left of them.
+        let mut partly: HashMap<usize, Vec<Object>> = HashMap::new();
         let mut forms: Vec<(usize, M)> = Vec::new();
         let close_chain = |chain: &mut Vec<usize>, fates: &mut Vec<Fate>| {
             if let Some(last_kept) = chain.iter().rposition(|&i| fates[i] == Fate::Keep) {
@@ -445,6 +453,25 @@ impl Walker<'_> {
                     });
                     let mut adv = 0.0;
                     let mut glyphs = 0usize;
+                    let run = |from: f64, to: f64, glyphs: usize| Run {
+                        x: (page[4] + from * page[0]) as f32,
+                        y: (page[5] + from * page[1]) as f32,
+                        size,
+                        w: ((to - from) * xscale) as f32,
+                        visible: !matches!(st.tr, 3 | 7),
+                        chars: glyphs as u32,
+                        bold: font.bold || st.tr == 2,
+                        sans: font.sans,
+                    };
+                    // odt-agent: LaTeX prints a table row (or a header's two ends)
+                    // as one TJ with wide jumps between the cells. Each part
+                    // counts as its own run, so one cell can go and the others
+                    // stay. Only with real widths: a removed part leaves a jump
+                    // of its exact width.
+                    let unit = st.size * st.th / 1000.0;
+                    let exact = unit.abs() > 1e-9 && (font.two_byte || !font.widths.is_empty());
+                    // (start, end, glyphs, first element, one past the last)
+                    let mut parts: Vec<(f64, f64, usize, usize, usize)> = Vec::new();
                     let measure = |s: &[u8], glyphs: &mut usize| {
                         let (w, n, sp) = font.measure(s);
                         *glyphs += n;
@@ -452,16 +479,30 @@ impl Walker<'_> {
                     };
                     match o {
                         "TJ" => {
-                            for el in a
-                                .first()
-                                .and_then(|x| x.as_array().ok())
-                                .into_iter()
-                                .flatten()
-                            {
+                            let els = a.first().and_then(|x| x.as_array().ok());
+                            let (mut from, mut first, mut seen) = (0.0, 0, 0);
+                            for (k, el) in els.into_iter().flatten().enumerate() {
                                 match el {
                                     Object::String(s, _) => adv += measure(s, &mut glyphs),
-                                    other => adv -= num(other) / 1000.0 * st.size * st.th,
+                                    other => {
+                                        let n = num(other);
+                                        if exact && n < -800.0 && glyphs > seen {
+                                            parts.push((from, adv, glyphs - seen, first, k));
+                                            seen = glyphs;
+                                            adv -= n * unit;
+                                            (from, first) = (adv, k + 1);
+                                        } else {
+                                            adv -= n * unit;
+                                            if exact && glyphs == seen {
+                                                // A jump before any text: the part starts after it.
+                                                (from, first) = (adv, k + 1);
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+                            if glyphs > seen {
+                                parts.push((from, adv, glyphs - seen, first, els.map_or(0, |e| e.len())));
                             }
                         }
                         _ => {
@@ -471,20 +512,34 @@ impl Walker<'_> {
                         }
                     }
                     let id = self.runs.len();
-                    self.runs.push(Run {
-                        x: page[4] as f32,
-                        y: page[5] as f32,
-                        size,
-                        w: (adv * xscale) as f32,
-                        visible: !matches!(st.tr, 3 | 7),
-                        chars: glyphs as u32,
-                        bold: font.bold || st.tr == 2,
-                        sans: font.sans,
-                    });
-                    tm = mul(&[1.0, 0.0, 0.0, 1.0, adv, 0.0], &tm);
-                    if self.drop.contains(&id) {
-                        fates[i] = Fate::Drop;
+                    if parts.len() > 1 {
+                        for p in &parts {
+                            self.runs.push(run(p.0, p.1, p.2));
+                        }
+                        let gone = (0..parts.len()).filter(|k| self.drop.contains(&(id + k))).count();
+                        if gone == parts.len() {
+                            fates[i] = Fate::Drop;
+                        } else if gone > 0 {
+                            let mut els = a[0].as_array().cloned().unwrap_or_default();
+                            for (k, p) in parts.iter().enumerate() {
+                                if self.drop.contains(&(id + k)) {
+                                    for e in &mut els[p.3..p.4] {
+                                        *e = Object::Integer(0);
+                                    }
+                                    els[p.3] = Object::Real((-(p.1 - p.0) / unit) as f32);
+                                }
+                            }
+                            partly.insert(i, els);
+                        }
+                    } else {
+                        // With a jump before the text the start is the text's.
+                        let (from, to) = parts.first().map_or((0.0, adv), |p| (p.0, p.1));
+                        self.runs.push(run(from, to, glyphs));
+                        if self.drop.contains(&id) {
+                            fates[i] = Fate::Drop;
+                        }
                     }
+                    tm = mul(&[1.0, 0.0, 0.0, 1.0, adv, 0.0], &tm);
                     chain.push(i);
                 }
                 _ => {}
@@ -565,7 +620,7 @@ impl Walker<'_> {
             }
         }
 
-        let changed = fates.iter().any(|f| *f != Fate::Keep) || !new_names.is_empty();
+        let changed = fates.iter().any(|f| *f != Fate::Keep) || !new_names.is_empty() || !partly.is_empty();
         if !changed {
             return (None, None);
         }
@@ -578,6 +633,10 @@ impl Walker<'_> {
             }
             if let Some(nm) = new_names.get(&i) {
                 out.push(Operation::new("Do", vec![Object::Name(nm.clone())]));
+                continue;
+            }
+            if let Some(els) = partly.remove(&i) {
+                out.push(Operation::new("TJ", vec![Object::Array(els)]));
                 continue;
             }
             match fates[i] {
@@ -1495,6 +1554,39 @@ mod tests {
         assert_eq!(style_of_name("arial,bolditalic", 0.0), (true, true));
         assert_eq!(style_of_name("myriadpro-bd", 0.0), (true, true));
         assert_eq!(style_of_name("minionpro-regular", 700.0), (true, false));
+    }
+
+    /// A table row written as one TJ: each cell is a run; removing one leaves
+    /// the others where they were.
+    #[test]
+    fn cells_of_one_operator_come_apart() {
+        let doc = Document::new();
+        let mut font = Dictionary::new();
+        font.set("Type", Object::Name(b"Font".to_vec()));
+        font.set("Subtype", Object::Name(b"Type1".to_vec()));
+        font.set("BaseFont", Object::Name(b"ABCDEF+LinLibertineTB".to_vec()));
+        font.set("FirstChar", Object::Integer(0));
+        font.set("Widths", Object::Array(vec![Object::Integer(500); 128]));
+        let mut fonts = Dictionary::new();
+        fonts.set("F1", Object::Dictionary(font));
+        let mut res = Dictionary::new();
+        res.set("Font", Object::Dictionary(fonts));
+        let walk = |ops: &[Operation], drop: &HashSet<usize>| {
+            let mut w = Walker { doc: &doc, base: ID, runs: Vec::new(), drop, pending: Vec::new(), next_id: 1, depth: 0, fonts: HashMap::new() };
+            let out = w.walk(ops, &res, ID).0;
+            (w.runs, out)
+        };
+        let src = b"BT /F1 10 Tf 100 50 Td [(User)-20(dep)-3000(E1)-1000(Ads)]TJ ( tail) Tj ET";
+        let ops = Content::decode(src).unwrap().operations;
+        let (runs, none) = walk(&ops, &HashSet::new());
+        assert!(none.is_none());
+        let xs: Vec<f32> = runs.iter().map(|r| r.x).collect();
+        assert_eq!(xs, [100.0, 165.2, 185.2, 200.2]);
+        assert!(runs.iter().all(|r| r.bold));
+        let (_, out) = walk(&ops, &HashSet::from([0, 2]));
+        let (left, _) = walk(&out.unwrap(), &HashSet::new());
+        let xs: Vec<f32> = left.iter().map(|r| (r.x * 10.0).round() / 10.0).collect();
+        assert_eq!(xs, [165.2, 200.2]);
     }
 
     /// Two columns 12 pt apart (narrower than the gap allowed inside a line),

@@ -164,9 +164,9 @@ Một **dự án** gom nhiều thư mục / file PDF ở bất cứ đâu trên 
 `da-dich/<nhãn nguồn>/<thư mục con>/…`). Sách trong dự án có khóa `"<nhãn nguồn>/<đường dẫn con>"` (nhãn = tên
 thư mục nguồn). Thư mục sách kiểu cũ (`sach/` có `cau-hinh.toml`) tự thành dự án lần đầu mở / chạy.
 
-Màn hình cài đặt (DICH-SACH.bat), tab **0 Dự án**: danh sách dự án với % đã dịch; Enter = mở; `n` = dự án mới;
+Màn hình cài đặt (DICH-SACH.bat), tab **2 Dự án**: danh sách dự án với % đã dịch; Enter = mở; `n` = dự án mới;
 ô `[ ]` = đánh dấu để **F5 dịch dự án đang mở rồi các dự án đánh dấu, lần lượt, một hàng đợi AI chung** (chạy cả
-đêm); bên phải: tên, nguồn (Del = bỏ khỏi dự án), `a` = thêm thư mục / PDF (hoặc kéo thả vào cửa sổ).
+đêm); bên phải: tên, nguồn (Del = bỏ khỏi dự án), `a` = thêm thư mục / file (hoặc kéo thả vào cửa sổ). Ngoài PDF còn dịch DOCX, PPTX, EPUB, HTML, SRT, VTT, TXT, MD — xem `SO-TAY-TRA-CUU.md` mục C2b.
 
 | Lệnh | Việc |
 |---|---|
@@ -175,6 +175,7 @@ Màn hình cài đặt (DICH-SACH.bat), tab **0 Dự án**: danh sách dự án 
 | `pdf2pdf du-an them "Mạch máu" E:\Them\a.pdf` | thêm thư mục (cả thư mục con) / file |
 | `pdf2pdf du-an xem "Mạch máu"` | từng sách và tiến độ |
 | `pdf2pdf du-an chay ["Mạch máu" …] [--tat-ca] [--tep <khóa>]` | dịch; không tên = các dự án F5 vừa chọn / đã đánh dấu / mở gần nhất |
+| `pdf2pdf du-an cap-nhat ["Mạch máu" …] [--tat-ca] [--tep <khóa>] [--mo]` | rút bảng từ, thay thuật ngữ đã sửa và dựng lại sách, không gọi AI; `--mo` = chỉ mở bảng từ (sổ tay mục C2c) |
 | `pdf2pdf giao-dien [thư mục | pdf]` | màn hình cài đặt của dự án chứa nó (không ghi = dự án mở lần trước) |
 
 Sau mỗi lần chạy: `da-dich/thong-ke.json` trong từng dự án và `lan-chay-cuoi.json` cạnh `DICH-SACH.bat`.
@@ -377,7 +378,7 @@ nhiều, **Ra**), danh sách sách và nhật ký. Phím:
 Sửa cài đặt khi đang dịch (cửa sổ `C`, hoặc DICH-SACH.bat mở thêm): file được đọc lại sau vài giây.
 - Áp dụng **ngay**: bật / tắt tài khoản (bật lại một tài khoản đã ngừng vì hết hạn mức thì nó làm tiếp), đọc trang
   scan, dự phòng, số song song; "Đọc trang scan", "Viết gọn" của sách.
-- Áp dụng **từ sách sau**: tài khoản mới thêm, danh sách sách (bỏ dấu một sách ở tab 3 = bỏ sách đó), các cài
+- Áp dụng **từ sách sau**: tài khoản mới thêm, danh sách sách (bỏ dấu một sách ở tab 4 = bỏ sách đó), các cài
   đặt khác của sách.
 - Một thư mục chỉ chạy một lần một lúc (`da-dich/.dang-chay.json`); bấm dịch ở cửa sổ thứ hai chỉ báo là đang chạy.
 - Không phải cửa sổ console (chuyển ra file): không có màn hình, một dòng tiến độ mỗi phút. `PDF2PDF_MAN_HINH=0`
@@ -387,6 +388,10 @@ Sửa cài đặt khi đang dịch (cửa sổ `C`, hoặc DICH-SACH.bat mở th
 `phan_tram`), sách sau được dịch luôn. Sách mở trước luôn được AI phục vụ trước. Số sách mở cùng lúc tối đa:
 `[may] sach_cung_luc` (mặc định 3; 1 = từng cuốn một). Hai dự án chọn tài khoản AI khác nhau thì không gối nhau.
 Một sách chưa xong vì lý do riêng (ví dụ có trang scan mà không AI nào đọc scan) không làm dừng các sách khác.
+
+**Tự chạy lại.** Hết lượt mà còn sách chưa xong thì máy tự chạy lại phần thiếu, cách làm tùy loại lỗi
+(`[dich] tu_chay_lai`, mặc định có). **Khi xong**: `[may] khi_xong` = `khong` / `ngu` / `ngu_dong` / `tat`, phím `Z`
+đổi cho riêng lần chạy. Bảng chi tiết: [SO-TAY-TRA-CUU.md](SO-TAY-TRA-CUU.md) mục C1, C3, D2.
 
 ### 9.1 File `cau-hinh.toml` — mỗi dự án một file
 
@@ -542,7 +547,7 @@ Dịch vụ nói chuẩn OpenAI `POST <dia_chi>/chat/completions`: Groq, OpenRou
 
 Miễn phí, không cần mạng, không hạn mức (chậm hơn và kém hơn Claude; hợp làm dự phòng hoặc sách ít quan trọng).
 
-1. Tab 4 Mở nhanh → *Cài / cập nhật công cụ AI* → `4` (cài bằng `winget install ggml.llamacpp`).
+1. Tab 5 Mở nhanh → *Cài / cập nhật công cụ AI* → `4` (cài bằng `winget install ggml.llamacpp`).
 2. Tab 1 → `+ Thêm` → *llama.cpp trên máy*. Model mặc định `ggml-org/gemma-3-4b-it-GGUF` (≈ 4 GB RAM); máy mạnh
    chọn `gemma-3-12b` (≈ 9 GB) hoặc `27b` (≈ 18 GB). Gõ đường dẫn một file `.gguf` có sẵn cũng được.
 3. Bấm F5. Máy chủ chưa chạy thì chương trình **tự mở** `llama-server` trong một cửa sổ riêng (dòng *Tự mở máy chủ*,
@@ -563,7 +568,7 @@ khoi_dong = ["llama-server", "-hf", "{model}", "--port", "{cong}", "--host", "12
 
 ### 9.6 Chỉ dịch file nhỏ
 
-`[sach] toi_da_trang` / `toi_da_mb` (tab 3 Chọn sách; 0 = không giới hạn): file nhiều trang / nặng hơn bị bỏ qua
+`[sach] toi_da_trang` / `toi_da_mb` (tab 4 Chọn sách; 0 = không giới hạn): file nhiều trang / nặng hơn bị bỏ qua
 khi chạy `sach` (kể cả đã đánh dấu trong `tep`). File chỉ định thẳng trên dòng lệnh / kéo vào DICH-SACH.bat thì
 luôn được dịch.
 

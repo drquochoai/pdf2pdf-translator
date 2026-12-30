@@ -41,11 +41,11 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
   sách chọn bằng `[sach] tai_khoan`; `[[ai]]` cũ trong file sách tự chuyển sang khi `load`. Khóa API chỉ theo tên
   (biến môi trường / `khoa-api.env`).
 - `crates/agent/src/ui.rs` — `giao-dien [thư mục|pdf]` (`main::project_for_ui`; không ghi = dự án mở lần trước):
-  màn hình cài đặt của một dự án (ratatui, chuột + phím, 5 tab: 0 Dự án — danh sách + % (`duan::stats`), mở / tạo /
-  xóa / đánh dấu chạy nối tiếp, nguồn (thêm = kéo thả / dán, không chép); F5 → `duan::plan_run` (`.chay.txt`, đọc
-  một lần bởi `projects_to_run`); 1 Tài khoản AI, 2 Phiên,
-  Phần cứng & Dịch, 3 Chọn sách — explorer: tìm, sắp xếp, giới hạn `toi_da_trang`/`toi_da_mb` (`main::over_limit`),
-  4 Mở nhanh — hạn mức / cài đặt mở cửa sổ PowerShell riêng `-NoExit`), lưu
+  màn hình cài đặt của một dự án (ratatui, chuột + phím, 5 tab, thứ tự `TAB_ORDER`: 1 Tài khoản AI, 2 Dự án — danh sách + % (`duan::stats`), mở / tạo /
+  xóa / đánh dấu chạy nối tiếp, nguồn (thêm = kéo thả / dán, không chép); `App::follow_runs` đếm lại khi đang dịch (5 giây), trang scan tính ở `Progress::units`, 100% chỉ khi mọi sách xong; F5 → `duan::plan_run` (`.chay.txt`, đọc
+  một lần bởi `projects_to_run`); 3 Phiên,
+  Phần cứng & Dịch, 4 Chọn sách — explorer: tìm, sắp xếp, giới hạn `toi_da_trang`/`toi_da_mb` (`main::over_limit`),
+  5 Mở nhanh — hạn mức / cài đặt mở cửa sổ PowerShell riêng `-NoExit`), lưu
   ngay mỗi thay đổi (`toml_edit` giữ ghi chú), thêm tài khoản + mở cửa sổ đăng nhập, nhập khóa vào `khoa-api.env`.
   Sách = khóa `"<nhãn nguồn>/<đường dẫn con>"` (`App::paths` → file thật). Trạng thái từng PDF lấy từ tiến trình
   trong kho (`main::progress_of`, tìm theo băm); bản dịch: `da-dich` của dự án, rồi `da-dich` cạnh PDF; file trùng
@@ -68,16 +68,34 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 - `crates/agent/src/pool.rs` — nhiều AI ("làn") dịch song song từ một hàng đợi chung; giới hạn từng làn
   (song song, /phút, token/phút, /ngày, lô tối đa, dự phòng); `weigh` = chia việc theo hạn mức còn lại; nhiều sách
   chạy `run` cùng lúc, sách mở trước được trước, `hungry` → `main::run_projects` mở sách sau (`[may] sach_cung_luc`); quá tải → nghỉ ngắn, hết hạn mức → nghỉ/ngừng làn.
+- `crates/agent/src/again.rs` — `Again::plan`: sau một vòng, sách nào tự chạy lại, chờ bao lâu, khi nào chịu thua (theo
+  `pool::Health` + `Unfinished`); vòng lặp ở `main::run_projects` (`round_over`, `Pool::revive`). `after_run`: đếm ngược rồi
+  `sys::power_down` (`AfterRun`, `[may] khi_xong`). **Thử luôn đặt `PDF2PDF_KHONG_TAT=1`** (không tắt máy thật);
+  `PDF2PDF_DEM_NGUOC=<giây>` rút ngắn đếm ngược.
 - `crates/agent/src/sys.rs` — đo CPU/RAM; `Gate` giữ mọi tiến trình AI trong `phan_tram` sức máy.
 - `crates/agent/src/local.rs` — AI trên máy (llama.cpp): tài khoản `api` có `khoi_dong` → `Pool::build` tự mở
   `llama-server` (cửa sổ riêng, `-hf {model}` tự tải; `.gguf` có sẵn → `-m`) và chờ `GET /models` = 200.
 - `crates/agent/src/claude.rs` — `Agent`: gọi Claude / Codex / Gemini CLI, API kiểu OpenAI (qua `curl`, khóa đi
   qua stdin), chương trình bất kỳ (`lenh`); kèm ảnh; đọc token; phân loại lỗi (hết hạn mức / quá tải / thường).
 - `crates/agent/src/scan.rs` — trang scan: ảnh → AI → khối có khung + bản dịch → `PageResult` dựng trang sạch.
+- `crates/agent/src/tep.rs` — file không phải PDF (SRT, VTT, TXT, MD; DOCX, PPTX, EPUB, HTML qua `word.rs`): cắt thành mảnh thô + đoạn (`Doc::parse`), ghép lại
+  (`Doc::join`; không có bản dịch nào = y hệt file gốc từng byte, có test). Link / mã / thẻ → dấu `<1>` (`mask` / `unmask`,
+  `broken`). `Book::light()`: `extract_light` tạo "trang" 50 đoạn nên hàng đợi, kho, tiến độ dùng chung với PDF; khóa
+  `trang.n` theo thứ tự `passages()`, prompt ngắn `Voice::light_prompt`, `light_message`; câu trùng gửi một lần; `adopt_text`
+  lấy lại bản dịch từ bản cũ của cùng đường dẫn; `bundle` gộp file nhỏ vào một lượt gọi (thư mục tạm `<kho>/goi/`).
+  `light_message` đánh số `[1]`, AI trả lại dòng `[n] chữ` (không JSON: ít token ra; `claude::as_lines`, `by_key`).
+  `GROUPS` = phím chọn theo loại file ở tab Chọn sách.
+- `crates/agent/src/word.rs` — DOCX: zip + XML tự đọc / ghi (phần không dịch chép nguyên), mỗi `w:p` một đoạn;
+  chữ khác kiểu / link = `<1>chữ</1>`, chú thích / công thức / tab = `<2>` (`Para::passage` → `build`).
+  `Kind`: PPTX dùng chung `Para` (`a:p`, `slide`, `shrink` thu chữ khi dài hơn khung); EPUB, HTML ở `web.rs` (module con):
+  nhóm chữ giữa hai thẻ khối = một đoạn, phần không dịch y hệt từng byte (có test).
+- `crates/agent/src/bangtu.rs` — bảng từ `glossary[/<thể loại>]/bang-tu.tsv`, rút tại máy (`mine`, không AI) khi sách xong
+  (`main::learn_terms`); sửa cột 1 → `Rules` thay chữ lúc dựng (`load_worded`), `ban-dich.json` giữ nguyên chữ của AI.
+  `pdf2pdf du-an cap-nhat` = rút + dựng lại sách có thay đổi (`bang-tu.json` của sách nhớ lần dựng trước). `learn` không bao giờ sửa cột 1.
 - `crates/agent/src/theloai.rs` — thể loại sách (`[sach] the_loai`, `ghi_chu`): `Voice` = prompt dịch / scan / viết gọn.
   Có sẵn: `y-khoa` (trong mã) + `crates/agent/the-loai/*.toml` (nhúng); của người dùng: `<home>/the-loai/*.toml`.
   Thể loại khác `y-khoa` giữ bản dịch riêng ở `<thư mục sách>/the-loai-<mã>/` (`Book::t`). `pdf2pdf the-loai`.
-- `crates/agent/src/check.rs` — kiểm số liệu.
+- `crates/agent/src/check.rs` — kiểm số liệu; cùng giá trị viết cách khác (`WORDS`, `unspaced`) không tính là lệch.
 - `docs/HUONG-DAN.md` — hướng dẫn từng bước, nhật ký, token, lộ trình; mục 9: file cài đặt, nhiều AI.
 - `docs/SO-TAY-TRA-CUU.md` — sổ tay tra cứu cho người dùng: báo gì → làm gì, mọi cài đặt + mặc định, cách máy tự xử lý.
   Đổi mặc định, giới hạn, thời gian nghỉ, số lần thử lại, phím hay câu báo → sửa file này cùng lúc.
@@ -85,6 +103,8 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
   → menu (r chạy lại, d dựng dở dang, s về màn hình cài đặt, q thoát).
   Trước đó gọi `scripts/cai-dat.ps1`: máy chưa có AI nào → hỏi cài (Claude + Git / Node + Codex / Gemini / llama.cpp).
   `.cargo/config.toml`: `crt-static` (máy mới không cần Visual C++ Redistributable).
+  Lỗi của script / chương trình → `nhat-ky-loi.txt` cạnh `.bat` (cửa sổ không tự tắt). `PDF2PDF_THU=1` = chỉ thử script khởi động được
+  (CI chạy trên gói zip đã giải nén: gói không có `crates/`).
 - `scripts/dang-github.ps1` (DANG-GITHUB.bat) — 1 click: phiên bản mới = số nguyên lớn nhất đã có + 1 (1, 2, 3…;
   không dùng 0.0.x), commit "Phiên bản N", tag `vN`, push; `--version` in số chính;
   `.github/workflows/release.yml` dựng zip Windows và đăng Release theo tag.

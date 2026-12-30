@@ -112,11 +112,13 @@ pub struct May {
     /// Books open at the same time at most: the next one starts when the AIs
     /// would sit idle (the current one is being built). 1 = one after the other.
     pub sach_cung_luc: usize,
+    /// What the PC does once a run has ended: `sys::AfterRun` (khong, ngu, ngu_dong, tat).
+    pub khi_xong: String,
 }
 
 impl Default for May {
     fn default() -> Self {
-        May { phan_tram: 90, gian_cach_khoi_dong_ms: 1500, sach_cung_luc: 3 }
+        May { phan_tram: 90, gian_cach_khoi_dong_ms: 1500, sach_cung_luc: 3, khi_xong: "khong".into() }
     }
 }
 
@@ -133,6 +135,8 @@ pub struct Dich {
     pub cho_han_muc: bool,
     /// Reset time unknown: try again every so many minutes.
     pub kiem_lai_phut: u64,
+    /// Books that did not finish are run again by themselves (`again.rs`).
+    pub tu_chay_lai: bool,
 }
 
 impl Default for Dich {
@@ -146,6 +150,7 @@ impl Default for Dich {
             dung_api_key: false,
             cho_han_muc: true,
             kiem_lai_phut: 30,
+            tu_chay_lai: true,
         }
     }
 }
@@ -301,6 +306,9 @@ pub fn load_with(path: &Path, reg_path: &Path) -> Result<Config> {
 fn validate(c: &Config) -> Result<()> {
     if !(10..=95).contains(&c.may.phan_tram) {
         bail!("[may] phan_tram = {} — phải từ 10 đến 95", c.may.phan_tram);
+    }
+    if crate::sys::AfterRun::from_key(&c.may.khi_xong).is_none() {
+        bail!("[may] khi_xong = \"{}\" — chỉ được: khong, ngu, ngu_dong, tat", c.may.khi_xong);
     }
     if c.dich.lo < 500 {
         bail!("[dich] lo = {} — quá nhỏ (nên 3000–12000)", c.dich.lo);

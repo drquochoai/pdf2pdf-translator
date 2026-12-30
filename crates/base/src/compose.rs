@@ -581,6 +581,7 @@ struct Fonts {
     text: [Font; 4],
     sym_regular: Font,
     sym_bold: Font,
+    math: Font,
 }
 
 impl Fonts {
@@ -597,6 +598,7 @@ impl Fonts {
             ],
             sym_regular: Font::new(layout::SYMBOLS_REGULAR.into(), 0).expect("font ký hiệu"),
             sym_bold: Font::new(layout::SYMBOLS_BOLD.into(), 0).expect("font ký hiệu"),
+            math: Font::new(layout::MATH.into(), 0).expect("font toán"),
         }
     }
     fn get(&self, family: Family, bold: bool) -> &Font {
@@ -687,13 +689,21 @@ fn overlay(
             &fonts.sym_regular
         };
         for line in &p.fitted.lines {
-            for word in &line.words {
+            for (i, word) in line.words.iter().enumerate() {
+                // odt-agent: the space after a word is written too. Readers that
+                // guess it from the gap join words ("ởngười") when searching.
+                let gap = line.words.get(i + 1).is_some_and(|n| n.dx > word.dx + m.width(&word.text) * p.fitted.size + 0.05 * p.fitted.size);
+                let spaced = if gap { format!("{} ", word.text) } else { word.text.clone() };
                 // Symbols the text font lacks (≥, →, ≈…) come from the symbols font.
                 let mut x = p.x + word.dx;
-                for (piece, from_sym) in m.runs(&word.text) {
+                for (piece, face) in m.runs(&spaced) {
                     surface.draw_text(
                         Point::from_xy(x, p.y + line.baseline),
-                        if from_sym { sym.clone() } else { font.clone() },
+                        match face {
+                            layout::Face::Text => font.clone(),
+                            layout::Face::Symbols => sym.clone(),
+                            layout::Face::Math => fonts.math.clone(),
+                        },
                         p.fitted.size,
                         piece,
                         false,

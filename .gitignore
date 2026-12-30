@@ -16,3 +16,7 @@ kho/
 kho.toml
 /the-loai/
 lan-chay-cuoi.json
+nhat-ky-loi.txt*
+nhat-ky-lan-chay.txt
+# Term tables made from the user's own books
+glossary/**/bang-tu*.tsv

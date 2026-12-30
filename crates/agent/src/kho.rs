@@ -192,7 +192,6 @@ impl Store {
         crate::legacy_work_dir(self.legacy.as_ref()?, pdf, hash)
     }
     /// Every book folder of every store.
-    #[allow(dead_code)] // used by the project screens (next steps)
     pub fn books(&self) -> Vec<PathBuf> {
         let mut v = Vec::new();
         for r in std::iter::once(&self.root).chain(&self.others) {

@@ -1,7 +1,5 @@
 //! Page rasterisation with hayro (pure Rust) and colour sampling.
 
-use std::io::Cursor;
-
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
@@ -13,7 +11,6 @@ pub struct RenderedPage {
     pub index: usize,
     pub width_pt: f32,
     pub height_pt: f32,
-    pub jpeg: Vec<u8>,
     pub image: RgbImage,
 }
 
@@ -38,6 +35,59 @@ pub fn render_pages(
         max_side_px,
         sink,
     )
+}
+
+/// odt-agent: same, on several threads (at most 8, a third of the machine).
+/// `sink` runs on the calling thread; the pages come in no particular order.
+pub fn render_pages_par(
+    bytes: std::sync::Arc<Vec<u8>>,
+    pages: &[usize],
+    dpi: f32,
+    max_side_px: u32,
+    mut sink: impl FnMut(anyhow::Result<RenderedPage>) -> bool,
+) -> anyhow::Result<()> {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = (cores / 3).clamp(1, 8).min(pages.len() / 4);
+    if threads < 2 {
+        return render_pages_shared(bytes, pages, dpi, max_side_px, sink);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        // Bounded: a finished page waits here, not hundreds of them in memory.
+        let (tx, rx) = std::sync::mpsc::sync_channel(threads);
+        let jobs: Vec<_> = (0..threads)
+            .map(|_| {
+                let (tx, bytes, next) = (tx.clone(), bytes.clone(), &next);
+                s.spawn(move || {
+                    // Runs of pages: neighbours share fonts, and each call
+                    // keeps its own cache.
+                    loop {
+                        let i = next.fetch_add(32, std::sync::atomic::Ordering::Relaxed);
+                        let Some(part) = pages.get(i..(i + 32).min(pages.len())).filter(|p| !p.is_empty()) else { return anyhow::Ok(()) };
+                        let mut open = true;
+                        render_pages_shared(bytes.clone(), part, dpi, max_side_px, |r| {
+                            open = tx.send(r).is_ok();
+                            open
+                        })?;
+                        if !open {
+                            return Ok(());
+                        }
+                    }
+                })
+            })
+            .collect();
+        drop(tx);
+        for r in rx.iter() {
+            if !sink(r) {
+                break;
+            }
+        }
+        drop(rx);
+        for j in jobs {
+            j.join().unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+        }
+        Ok(())
+    })
 }
 
 /// Same as `render_pages`, sharing the book's bytes (no copy per thread).
@@ -83,14 +133,10 @@ pub fn render_pages_shared(
                 .collect();
             let img: RgbImage = ImageBuffer::from_raw(pw, ph, rgb)
                 .ok_or_else(|| anyhow::anyhow!("ảnh trang lỗi kích thước"))?;
-            let mut jpeg = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), 85)
-                .encode_image(&img)?;
             Ok(RenderedPage {
                 index: idx,
                 width_pt: w,
                 height_pt: h,
-                jpeg,
                 image: img,
             })
         })();
@@ -228,6 +274,6 @@ pub fn render_png(bytes: &[u8], idx: usize, scale: f32) -> anyhow::Result<Vec<u8
     let img: image::RgbaImage = ImageBuffer::from_raw(w, h, rgba)
         .ok_or_else(|| anyhow::anyhow!("ảnh trang lỗi kích thước"))?;
     let mut png = Vec::new();
-    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     Ok(png)
 }

@@ -18,6 +18,7 @@
 
 use crate::config::{self, Config};
 use crate::pool::{LaneRow, Pool, Totals};
+use crate::sys::AfterRun;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::crossterm::{cursor, execute, queue, style, terminal};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -83,6 +84,8 @@ struct State {
     all_logs: Vec<String>,
     skipped: HashSet<String>,
     pool: Option<Arc<Pool>>,
+    /// What the run waits for between two rounds (banner).
+    note: Option<String>,
     /// The settings of each project as last read by its watcher.
     cfgs: HashMap<PathBuf, Config>,
 }
@@ -150,6 +153,27 @@ static SCREEN: AtomicBool = AtomicBool::new(false);
 /// A plain progress line is on screen (not ended by a new line).
 static LINE: AtomicBool = AtomicBool::new(false);
 static CTRL_C: AtomicU8 = AtomicU8::new(0);
+/// What the PC does after the run (index in `AfterRun::ALL`): the settings of
+/// the first project, or key Z.
+static AFTER: AtomicU8 = AtomicU8::new(0);
+
+pub fn after() -> AfterRun {
+    AfterRun::ALL[AFTER.load(Relaxed) as usize % AfterRun::ALL.len()]
+}
+pub fn set_after(a: AfterRun) {
+    AFTER.store(AfterRun::ALL.iter().position(|x| *x == a).unwrap_or(0) as u8, Relaxed);
+}
+/// Shown in the banner while the run waits before another round.
+pub fn set_note(n: Option<String>) {
+    st().note = n;
+}
+/// These books run again: back to "waiting".
+pub fn wait_again(names: &[String]) {
+    for b in st().books.iter_mut().filter(|b| names.contains(&b.name)) {
+        b.state = BookState::Wait;
+        b.note.clear();
+    }
+}
 
 fn st() -> std::sync::MutexGuard<'static, State> {
     ST.lock().unwrap_or_else(|e| e.into_inner())
@@ -512,6 +536,8 @@ impl Drop for Screen {
         // What was said during the run, for the record on the console.
         let logs = std::mem::take(&mut st().all_logs);
         if !logs.is_empty() {
+            // Also in a file: the PC may be shut down next.
+            let _ = std::fs::write(config::home_dir().join(RUN_LOG), logs.join("\r\n"));
             eprintln!("--- Nhật ký lần chạy ---");
             for l in logs.iter().skip(logs.len().saturating_sub(200)) {
                 eprintln!("{l}");
@@ -519,6 +545,9 @@ impl Drop for Screen {
         }
     }
 }
+
+/// Messages of the last run, next to the program.
+const RUN_LOG: &str = "nhat-ky-lan-chay.txt";
 
 struct RunUi {
     sel: usize,
@@ -564,6 +593,10 @@ impl RunUi {
             }
             KeyCode::Char('x' | 'X') | KeyCode::Delete => self.toggle_skip(),
             KeyCode::Char('c' | 'C') => self.open_settings(),
+            KeyCode::Char('z' | 'Z') => {
+                set_after(after().next());
+                say(&format!("Khi chạy xong: {} (bấm Z để đổi; chỉ cho lần chạy này).", after().label()));
+            }
             KeyCode::Enter | KeyCode::Char('o' | 'O') => {
                 self.open_book();
             }
@@ -728,11 +761,14 @@ impl RunUi {
             } else {
                 (" TẠM DỪNG — không còn lượt nào đang chạy (an toàn để đóng) · P = chạy tiếp".to_string(), Color::LightYellow)
             }
+        } else if let Some(n) = &s.note {
+            (format!(" {n} · S = dừng luôn"), Color::Yellow)
         } else if rows.iter().any(|r| r.on) {
             (format!(" ĐANG CHẠY · {running} lượt AI đang chạy"), Color::Green)
         } else {
             (" MỌI TÀI KHOẢN AI ĐANG TẮT — bấm C, bật một tài khoản để dịch tiếp".to_string(), Color::Yellow)
         };
+        let text = if after() == AfterRun::Nothing || DRAIN.load(Relaxed) { text } else { format!("{text} · XONG THÌ: {}", after().label().to_uppercase()) };
         f.render_widget(Paragraph::new(text).style(Style::new().fg(Color::Black).bg(bg).add_modifier(Modifier::BOLD)), banner);
 
         // Books being worked on and their step.
@@ -899,6 +935,7 @@ impl RunUi {
             ("↑↓ Enter", "mở sách"),
             ("X", "bỏ / lấy lại sách"),
             ("C", "mở cài đặt"),
+            ("Z", if after() == AfterRun::Nothing { "xong: ngủ / tắt máy" } else { "đổi việc khi xong" }),
             ("Ctrl+C", "dừng êm · 2 lần = thoát ngay"),
         ];
         let mut spans = Vec::new();
@@ -942,6 +979,14 @@ mod tests {
             }
         }
         assert!(ui.sel < 3);
+        for want in [AfterRun::Sleep, AfterRun::Hibernate, AfterRun::Shutdown, AfterRun::Nothing] {
+            ui.key(KeyCode::Char('z'), KeyModifiers::NONE);
+            assert_eq!(after(), want);
+            let mut t = Terminal::new(TestBackend::new(140, 40)).unwrap();
+            t.draw(|f| ui.draw(f)).unwrap();
+            let text: String = t.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert_eq!(text.contains(&format!("XONG THÌ: {}", want.label().to_uppercase())), want != AfterRun::Nothing);
+        }
         set_pdf("A.pdf", Path::new("khong-co/A.vi.pdf"));
         end_book("A.pdf", BookState::Done, "");
         assert_eq!(st().running.len(), 1);

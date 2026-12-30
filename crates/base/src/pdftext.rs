@@ -97,6 +97,10 @@ impl Device<'_> for Collector {
                 Some(BfString::String(s)) => s,
                 None => continue,
             };
+            // odt-agent: PDFs printed by Chrome / Skia name the space "\t". Left
+            // as a control character it made whole books look like broken text,
+            // and every page went to the AI as a picture.
+            let t = if t.contains(['\t', '\n', '\r']) { t.replace(['\t', '\n', '\r'], " ") } else { t };
             let (bold, italic, font) = *style.get_or_insert_with(|| match &**g {
                 HGlyph::Outline(o) => o
                     .font_data()
@@ -996,12 +1000,16 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
             l.g.sort_by(|&a, &b| glyphs[a].x.total_cmp(&glyphs[b].x));
             let mut text = String::new();
             let mut prev_end: Option<f32> = None;
+            let space = word_space(&l.g.iter().map(|&i| &glyphs[i]).collect::<Vec<_>>(), l.size);
+            let mut prev_digit = false;
             let (mut nb, mut ni, mut nv) = (0usize, 0usize, 0usize);
             let (mut fonts, mut colors) = (HashMap::<u32, usize>::new(), HashMap::<u32, usize>::new());
             for &i in &l.g {
                 let g = &glyphs[i];
                 if let Some(end) = prev_end {
-                    if g.x - end > 0.2 * l.size && !text.ends_with(' ') && !g.text.starts_with(' ')
+                    // Digit groups ("34 304") keep the old limit: one number.
+                    let digits = prev_digit && g.text.starts_with(|c: char| c.is_ascii_digit());
+                    if g.x - end > if digits { 0.2 } else { space } * l.size && !text.ends_with(' ') && !g.text.starts_with(' ')
                     {
                         text.push(' ');
                     }
@@ -1018,6 +1026,7 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
                     _ => text.push_str(&g.text),
                 }
                 prev_end = Some(glyph_x1(g).max(prev_end.unwrap_or(f32::MIN)));
+                prev_digit = g.text.ends_with(|c: char| c.is_ascii_digit());
                 nb += g.bold as usize;
                 ni += g.italic as usize;
                 nv += g.visible as usize;
@@ -1044,6 +1053,30 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
         })
         .filter(|l| !l.text.is_empty())
         .collect()
+}
+
+/// odt-agent: the narrowest gap that is a space in this line, in ems. Usually
+/// 0.2, but LaTeX squeezes a full line's spaces below that ("Weorganizeour…"):
+/// when the gaps fall in two clear groups (letters touching, words apart), the
+/// limit is between the groups.
+fn word_space(g: &[&Glyph], size: f32) -> f32 {
+    const USUAL: f32 = 0.2;
+    let mut gaps: Vec<f32> = g
+        .windows(2)
+        .filter(|w| !w[0].text.trim().is_empty() && !w[1].text.trim().is_empty())
+        .map(|w| (w[1].x - glyph_x1(w[0])) / size.max(0.1))
+        .collect();
+    if gaps.len() < 12 || g.iter().any(|g| g.text.trim().is_empty()) {
+        return USUAL;
+    }
+    gaps.sort_by(|a, b| a.total_cmp(b));
+    // Most gaps are inside words; the jump up to the first real space.
+    let from = gaps.len() / 2;
+    (from + 1..gaps.len())
+        .filter(|&k| gaps[k - 1] <= 0.1 && gaps[k] >= 0.11 && gaps[k] - gaps[k - 1] >= 0.06)
+        .map(|k| (gaps[k] + gaps[k - 1]) / 2.0)
+        .next()
+        .map_or(USUAL, |t| t.clamp(0.08, USUAL))
 }
 
 /// Column of a line between the gutters; across one = `usize::MAX`.

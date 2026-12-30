@@ -5,6 +5,7 @@
 
 use crate::claude;
 use crate::kho::{self, Hashes};
+use crate::tep;
 use crate::config::{self, AiCfg, Config, Registry};
 use anyhow::{anyhow, bail, Context, Result};
 use ratatui::crossterm::event::{
@@ -28,11 +29,10 @@ pub enum Outcome {
     Quit,
 }
 
-/// Tab "Dự án" sits last in this list (so the others keep their numbers) but
-/// is shown first, as tab 0.
+/// Tabs by internal index; `TAB_ORDER` = the order on screen (keys 1–5).
 const TABS: [&str; 5] = ["Tài khoản AI", "Phiên, Phần cứng & Dịch", "Chọn sách", "Mở nhanh", "Dự án"];
 const PROJ: usize = 4;
-const TAB_ORDER: [usize; 5] = [PROJ, 0, 1, 2, 3];
+const TAB_ORDER: [usize; 5] = [0, PROJ, 1, 2, 3];
 const LABEL_W: usize = 28;
 const RUNNING_NOTE: &str = "Dự án này ĐANG DỊCH ở cửa sổ khác: mọi thay đổi ở đây áp dụng ngay vào lần chạy đó (tài khoản mới, danh sách sách: từ sách sau). Xong thì Esc.";
 
@@ -52,6 +52,7 @@ enum Fid {
     PhanTram,
     GianCach,
     SachCungLuc,
+    KhiXong,
     Lo,
     LoTuDong,
     GioiHan,
@@ -60,6 +61,7 @@ enum Fid {
     DungApiKey,
     ChoHanMuc,
     KiemLai,
+    TuChayLai,
     TuDien,
     ThuMuc,
     ATen,
@@ -97,12 +99,18 @@ const BOOK_FIELDS: [Fid; 11] =
 const FILTER_FIELDS: [Fid; 2] = [Fid::Loc, Fid::SapXep];
 const PROJ_FIELDS: [Fid; 2] = [Fid::DuAnMoi, Fid::TenDuAn];
 const LIMIT_FIELDS: [Fid; 2] = [Fid::ToiDaTrang, Fid::ToiDaMb];
-const MACHINE_FIELDS: [Fid; 3] = [Fid::PhanTram, Fid::GianCach, Fid::SachCungLuc];
-const RUN_FIELDS: [Fid; 10] = [
+/// Lists where only the given values are possible (no "type another").
+fn fixed_list(f: Fid) -> bool {
+    matches!(f, Fid::KhiXong | Fid::SapXep)
+}
+
+const MACHINE_FIELDS: [Fid; 4] = [Fid::KhiXong, Fid::PhanTram, Fid::GianCach, Fid::SachCungLuc];
+const RUN_FIELDS: [Fid; 11] = [
     Fid::Lo,
     Fid::LoTuDong,
     Fid::ChoHanMuc,
     Fid::KiemLai,
+    Fid::TuChayLai,
     Fid::GioiHan,
     Fid::SuyNghi,
     Fid::KhuonJson,
@@ -135,10 +143,12 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         VietGon => ("Viết gọn đoạn dài", Bool, "Đoạn dịch dài hơn khung gốc: gửi lại AI một lần để viết gọn (đẹp hơn, tốn thêm chút)."),
         AiXemMau => ("AI xem trang mẫu", Bool, "Trước khi dịch, AI xem vài trang mẫu để kiểm hồ sơ sách (kiểu tiêu đề, số cột). Chỉ 1 lần mỗi cuốn."),
         SoTrangMau => ("Số trang mẫu", num(1, 20, 1, ""), "Số trang AI xem khi kiểm hồ sơ sách."),
-        SongNgu => ("Song ngữ", Bool, "Thêm trang gốc trước mỗi trang dịch trong PDF kết quả."),
+        SongNgu => ("Song ngữ", Bool, "PDF: thêm trang gốc trước mỗi trang dịch. Phụ đề: giữ câu gốc dưới câu dịch. Word: đoạn dịch dưới đoạn gốc. TXT, MD: không áp dụng."),
         PhanTram => ("Dùng tối đa % máy", num(10, 95, 5, ""), "Tính cả máy, gồm chương trình chạy nền: nền 30%, đặt 90 → dịch dùng thêm tối đa 60%. Muốn vừa dịch vừa làm việc khác: 60–70."),
         GianCach => ("Giãn cách khởi động (ms)", num(0, 60000, 500, "không giãn"), "Khoảng cách giữa hai lần mở thêm AI lúc mới chạy (tránh dồn yêu cầu)."),
         SachCungLuc => ("Dịch gối đầu (số sách)", num(1, 8, 1, "1"), "AI rảnh (đang dựng PDF, chờ lượt cuối) thì dịch luôn sách sau, nếu máy còn sức. 1 = từng cuốn một."),
+        KhiXong => ("Khi dịch xong", Pick, "Ngủ / tắt máy sau khi mọi sách xong (hoặc không làm tiếp được nữa). BẮT BUỘC đóng chương trình khác: hãy lưu việc đang làm. Đếm ngược 60 giây, phím bất kỳ = hủy. Lúc đang dịch: phím Z."),
+        TuChayLai => ("Tự chạy lại tới khi xong", Bool, "Có = sách chưa xong (mất mạng, AI quá tải, trả lời hỏng) tự chạy lại phần còn thiếu. Chỉ dừng khi cần bạn xử lý, hoặc thử mãi không thêm được gì."),
         Lo => ("Cỡ lô (ký tự)", num(500, 100000, 1000, ""), "Số ký tự chữ gốc mỗi lần gọi AI (mặc định 8000 ≈ 2–3 trang). Lớn = ít lần gọi, tiết kiệm."),
         LoTuDong => ("Tự chia lô nhỏ", Bool, "Sách ít trang: tự chia lô nhỏ hơn để mọi AI cùng có việc (nhanh hơn)."),
         GioiHan => ("Mỗi lần gọi tối đa (giây)", num(30, 7200, 60, ""), "Một lần gọi quá số giây này thì bỏ và gửi lại."),
@@ -150,7 +160,7 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         TuDien => ("Từ điển (.tsv)", Text, "Đường dẫn file .tsv, cách nhau dấu phẩy. Trống = mọi file .tsv trong thư mục glossary (thể loại khác y khoa: glossary\\<mã thể loại>)."),
         ThuMuc => ("Thư mục làm việc", Text, "Nơi lưu bản dịch từng đoạn, nhật ký. Thường để nguyên: work."),
         ATen => ("Tên", Text, "Tên tùy ý, không trùng. Hiện trong nhật ký và thống kê."),
-        ABat => ("Bật (bảng chung)", Bool, "Bật = mọi sách dùng tài khoản này (trừ sách đã chọn riêng ở tab 2)."),
+        ABat => ("Bật (bảng chung)", Bool, "Bật = mọi sách dùng tài khoản này (trừ sách đã chọn riêng ở tab 3)."),
         AModel => ("Model", Pick, "Chọn trong danh sách hoặc gõ tên khác. Codex: danh sách lấy từ chính Codex trên máy."),
         ASongSong => ("Số lần gọi cùng lúc", num(0, 32, 1, "tự động"), "0 = tự động theo sức máy (trần an toàn: claude 6, codex 4, gemini 3, api 1)."),
         AMoiPhut => ("Tối đa lần gọi / phút", num(0, 10000, 5, "không giới hạn"), "Giới hạn số lần gọi mỗi phút của tài khoản này."),
@@ -159,7 +169,7 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         ALoToiDa => ("Lô lớn nhất (ký tự)", num(0, 100000, 1000, "theo cỡ lô chung"), "Lô to hơn được cắt nhỏ cho riêng AI này."),
         ADuPhong => ("Dự phòng", Bool, "Chỉ làm khi mọi AI chính đã hết hạn mức / lỗi."),
         ADocScan => ("Đọc ảnh trang scan", Bool, "AI này có đọc ảnh trang scan không (cần model nhìn được ảnh)."),
-        ANghi => ("Nghỉ khi hết hạn mức (s)", num(0, 86400, 30, "theo cài đặt chung"), "Bật 'Chờ hạn mức hồi' (tab 2): AI không cho biết giờ hồi thì cứ bấy nhiêu giây thử lại (0 = theo tab 2). Tắt: nghỉ bấy nhiêu giây rồi thử lại, tối đa 3 lần (0 = nghỉ tới hết lần chạy)."),
+        ANghi => ("Nghỉ khi hết hạn mức (s)", num(0, 86400, 30, "theo cài đặt chung"), "Bật 'Chờ hạn mức hồi' (tab 3): AI không cho biết giờ hồi thì cứ bấy nhiêu giây thử lại (0 = theo tab 3). Tắt: nghỉ bấy nhiêu giây rồi thử lại, tối đa 3 lần (0 = nghỉ tới hết lần chạy)."),
         ATaiKhoan => ("Thư mục đăng nhập", Text, "Trống = tài khoản mặc định của máy. Tài khoản thứ 2, 3…: thư mục riêng. Bấm Đăng nhập (l)."),
         AChuongTrinh => ("Đường dẫn chương trình", Text, "Trống = tự tìm (claude / codex / gemini)."),
         ADiaChi => ("Địa chỉ API", Text, "Phần trước /chat/completions, ví dụ https://api.groq.com/openai/v1"),
@@ -174,7 +184,7 @@ fn meta(f: Fid) -> (&'static str, Kind, &'static str) {
         ToiDaMb => ("Tối đa dung lượng (MB)", num(0, 100_000, 10, "không giới hạn"), "File nặng hơn thì bỏ qua (kể cả đã đánh dấu). 0 = không giới hạn."),
         DuAnMoi => ("+ Dự án mới", Text, "Gõ tên dự án mới (ví dụ: Phẫu thuật mạch máu) rồi Enter. Cài đặt dịch chép từ dự án đang mở. Phím tắt: n"),
         TenDuAn => ("Tên dự án", Text, "Đổi tên hiển thị (id của dự án giữ nguyên)."),
-        ThemNguon => ("+ Thêm thư mục / file PDF", Text, "Dán đường dẫn thư mục (lấy cả thư mục con) hoặc file PDF rồi Enter — hoặc kéo thả thẳng vào cửa sổ. File vẫn ở chỗ cũ."),
+        ThemNguon => ("+ Thêm thư mục / file", Text, "Dán đường dẫn thư mục (lấy PDF, Word, SRT, VTT, cả thư mục con) hoặc một file (thêm được cả TXT, MD) rồi Enter — hoặc kéo thả vào cửa sổ. File vẫn ở chỗ cũ."),
     }
 }
 
@@ -229,7 +239,7 @@ enum Act {
 
 /// How far a PDF of the folder is translated (read in the background).
 #[derive(Clone, Debug, PartialEq)]
-enum PdfState {
+pub(crate) enum PdfState {
     Checking,
     New,
     /// Percent of passages translated; `true` = estimated (old work).
@@ -238,8 +248,10 @@ enum PdfState {
 }
 
 #[derive(Clone, Debug)]
-struct PdfInfo {
-    state: PdfState,
+pub(crate) struct PdfInfo {
+    pub(crate) state: PdfState,
+    /// `Progress::units` (`None` = not read yet).
+    pub(crate) units: Option<(usize, usize)>,
     bytes: u64,
     modified: Option<std::time::SystemTime>,
     pages: Option<usize>,
@@ -258,6 +270,8 @@ enum How {
     Text,
     Usage,
     Install,
+    /// Put the edited term table into the finished books (own window).
+    Terms,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,6 +287,8 @@ enum Btn {
     Usage,
     PickShown,
     PickNone,
+    /// Tick / untick every file of one type (key of `tep::GROUPS`).
+    PickType(char),
     NewProj,
     DelProj,
     AddSrc,
@@ -378,6 +394,8 @@ struct App {
     done: Option<Outcome>,
     info: HashMap<String, PdfInfo>,
     info_rx: Option<mpsc::Receiver<(String, PdfInfo)>>,
+    /// When books and projects were last counted.
+    counted: Instant,
     filter: String,
     sort: String,
 }
@@ -539,9 +557,6 @@ fn dropped_paths(text: &str) -> Vec<PathBuf> {
     out
 }
 
-fn is_pdf(p: &Path) -> bool {
-    p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
-}
 
 fn pad(s: &str, w: usize) -> String {
     let n = width(s);
@@ -600,7 +615,7 @@ impl App {
             reg_path,
             reg,
             pdfs: Vec::new(),
-            tab: PROJ,
+            tab: TAB_ORDER[0],
             pos: [0; TABS.len()],
             sel: 0,
             status: Vec::new(),
@@ -613,6 +628,7 @@ impl App {
             done: None,
             info: HashMap::new(),
             info_rx: None,
+            counted: Instant::now(),
             filter: String::new(),
             sort: "ten".into(),
         };
@@ -669,7 +685,7 @@ impl App {
         self.take_info();
     }
 
-    /// Show another project (tabs 1–4 follow it).
+    /// Show another project (tabs 3–5 follow it).
     fn switch_project(&mut self, p: crate::duan::Project) -> Result<String> {
         if p.id == self.project.id {
             self.set_tab(2);
@@ -681,7 +697,7 @@ impl App {
         n.pstats = std::mem::take(&mut self.pstats);
         let name = n.project.meta.ten.clone();
         *self = n;
-        Ok(format!("Đã mở dự án \"{name}\" — tab 1–4 giờ là của dự án này."))
+        Ok(format!("Đã mở dự án \"{name}\" — tab 3–5 giờ là của dự án này."))
     }
 
     /// Tick / untick a project for the next run (with the open one).
@@ -718,7 +734,7 @@ impl App {
             self.msg = (format!("\"{}\" chưa đăng nhập — đăng nhập một lần là dùng được mãi.", a.ten), true);
             self.popup = Some(Popup::Login { i: first, sel: 0 });
         } else {
-            self.msg = (format!("Máy chưa cài {} — tab 4 Mở nhanh → \"Cài / cập nhật công cụ AI\".", kind_label(&a.loai)), true);
+            self.msg = (format!("Máy chưa cài {} — tab 5 Mở nhanh → \"Cài / cập nhật công cụ AI\".", kind_label(&a.loai)), true);
         }
     }
 
@@ -738,6 +754,7 @@ impl App {
             let m = std::fs::metadata(self.pdf_path(n)).ok();
             self.info.entry(n.clone()).or_insert(PdfInfo {
                 state: PdfState::Checking,
+                units: None,
                 bytes: m.as_ref().map(|m| m.len()).unwrap_or(0),
                 modified: m.and_then(|m| m.modified().ok()),
                 pages: None,
@@ -756,14 +773,13 @@ impl App {
                 (b.key, b.path, out)
             })
             .collect();
-        let (work, lang, fig) = (self.work_dir(), self.book.sach.ngon_ngu.clone(), self.book.sach.chu_trong_hinh);
-        let genre = self.book.sach.the_loai.clone();
+        let (work, sach) = (self.work_dir(), self.book.sach.clone());
         let (tx, rx) = mpsc::channel();
         let job = move || {
             let hashes = Hashes::load(&work);
             let mut first: HashMap<String, String> = HashMap::new();
             for (key, pdf, out) in books {
-                let mut i = pdf_info(&pdf, &out, &work, &lang, fig, &genre, &|p| hashes.get(p));
+                let mut i = pdf_info(&pdf, &out, &work, &sach, &|p| hashes.get(p));
                 i.pages = hashes.pages(&pdf);
                 if let Some(h) = hashes.get(&pdf) {
                     match first.get(&h) {
@@ -789,16 +805,73 @@ impl App {
     }
 
     fn take_info(&mut self) {
-        if let Some(rx) = &self.info_rx {
-            while let Ok((n, i)) = rx.try_recv() {
-                self.info.insert(n, i);
+        use mpsc::TryRecvError::Disconnected;
+        while let Some(r) = self.info_rx.as_ref().map(|rx| rx.try_recv()) {
+            match r {
+                Ok((n, i)) => {
+                    // Taken out of the project meanwhile.
+                    if self.paths.contains_key(&n) {
+                        self.info.insert(n, i);
+                    }
+                }
+                Err(e) => {
+                    if e == Disconnected {
+                        self.info_rx = None;
+                    }
+                    break;
+                }
             }
         }
-        if let Some(rx) = &self.pstats_rx {
-            while let Ok((id, st)) = rx.try_recv() {
-                self.pstats.insert(id, st);
+        while let Some(r) = self.pstats_rx.as_ref().map(|rx| rx.try_recv()) {
+            match r {
+                Ok((id, st)) => {
+                    self.pstats.insert(id, st);
+                }
+                Err(e) => {
+                    if e == Disconnected {
+                        self.pstats_rx = None;
+                    }
+                    break;
+                }
             }
         }
+    }
+
+    /// Books and projects counted again while the screen is open: often while
+    /// a run goes on (another window), now and then otherwise (files copied
+    /// in, changed, deleted). Never while something is being typed or asked.
+    fn follow_runs(&mut self) {
+        if self.info_rx.is_some() || self.pstats_rx.is_some() {
+            // The count itself may take a while on a big book: time from its end.
+            self.counted = Instant::now();
+            return;
+        }
+        let running = self.pstats.values().any(|s| s.running) || crate::live::running_elsewhere(&self.project.out_root()).is_some();
+        if self.popup.is_some() || self.editor.is_some() || self.counted.elapsed() < Duration::from_secs(if running { 5 } else { 30 }) {
+            return;
+        }
+        self.recount(false);
+    }
+
+    /// The focus stays on the same book / project though the lists may change.
+    fn recount(&mut self, sync: bool) {
+        let book = self.focused_pdf().and_then(|i| self.pdfs.get(i).cloned());
+        let proj = match self.focused() {
+            Some(RowId::Proj(i)) => self.projects.get(i).map(|p| p.id.clone()),
+            _ => None,
+        };
+        self.scan_projects(sync);
+        self.load_books();
+        self.scan_pdfs(sync);
+        let at = self.rows().iter().position(|r| match r {
+            RowId::Pdf(i) | RowId::Book(i) => book.is_some() && self.pdfs.get(*i) == book.as_ref(),
+            RowId::Proj(i) => proj.is_some() && self.projects.get(*i).map(|p| &p.id) == proj.as_ref(),
+            _ => false,
+        });
+        if let Some(i) = at {
+            self.pos[self.tab] = i;
+        }
+        self.pos[self.tab] = self.pos[self.tab].min(self.rows().len().saturating_sub(1));
     }
 
     fn state(&self, name: &str) -> PdfState {
@@ -815,6 +888,8 @@ impl App {
             ("Kho sách (tiến trình mọi sách, mọi dự án)", How::Folder, kho::List::load().default_root()),
             ("Thư mục chương trình", How::Folder, home.clone()),
             ("Thư mục làm việc (bản dịch từng đoạn, nhật ký)", How::Folder, self.work_dir()),
+            ("Bảng từ máy tự rút — sửa cột 1 rồi lưu (bang-tu.tsv)", How::Text, self.terms_path()),
+            ("Cập nhật sách theo bảng từ đã sửa (không gọi AI)", How::Terms, self.terms_path()),
             ("Từ điển thuật ngữ (glossary)", How::Folder, home.join("glossary")),
             ("Thể loại sách riêng của bạn (the-loai)", How::Folder, crate::theloai::user_dir()),
             ("File cài đặt dự án này (cau-hinh.toml)", How::Text, self.book_path.clone()),
@@ -829,6 +904,11 @@ impl App {
         ]
     }
 
+    /// Term table of this project's genre and language.
+    fn terms_path(&self) -> PathBuf {
+        config::home_dir().join(crate::bangtu::path_in(&self.book.sach.the_loai, &self.book.sach.ngon_ngu))
+    }
+
     fn open_item(&mut self, i: usize) -> Result<String> {
         let Some((label, how, path)) = self.open_items().into_iter().nth(i) else { bail!("không có mục này") };
         match how {
@@ -841,6 +921,8 @@ impl App {
                 if !path.exists() {
                     if path.file_name().is_some_and(|n| n == config::KEYS_FILE) {
                         std::fs::write(&path, "# Khóa API, mỗi dòng TÊN=khóa (ví dụ GROQ_API_KEY=gsk_...). Không gửi file này cho ai.\n")?;
+                    } else if crate::bangtu::is_table(&path) {
+                        bail!("chưa có bảng từ: dịch xong một sách là có; sách đã dịch từ trước: chọn dòng \"Cập nhật sách theo bảng từ\" ngay dưới");
                     } else {
                         bail!("chưa có {}", path.display());
                     }
@@ -852,6 +934,15 @@ impl App {
                 let exe = std::env::current_exe()?;
                 if self.new_window("& $env:P2P_CHAY han-muc", &exe, "han-muc")? {
                     Ok("Đã mở cửa sổ mới xem hạn mức (đóng cửa sổ đó khi xem xong).".into())
+                } else {
+                    Ok(String::new())
+                }
+            }
+            How::Terms => {
+                let exe = std::env::current_exe()?;
+                let id = self.project.id.clone();
+                if self.new_window(&format!("& $env:P2P_CHAY du-an cap-nhat {id}"), &exe, "du-an")? {
+                    Ok("Đang cập nhật sách ở cửa sổ mới (không gọi AI).".into())
                 } else {
                     Ok(String::new())
                 }
@@ -942,7 +1033,7 @@ impl App {
         Ok(format!("Đã bỏ \"{name}\" khỏi dự án (file vẫn ở chỗ cũ, bản dịch đã lưu vẫn giữ: thêm lại là dịch tiếp)."))
     }
 
-    /// The project's sources (folders / files) as shown in tab 0.
+    /// The project's sources (folders / files) as shown in tab 2.
     fn remove_src(&mut self, i: usize) -> Result<String> {
         let name = self.project.meta.nguon.get(i).map(|s| s.duong_dan.display().to_string()).ok_or_else(|| anyhow!("không có nguồn này"))?;
         self.project.remove_source(i)?;
@@ -958,11 +1049,16 @@ impl App {
     /// books' progress stays in the kho).
     fn delete_project(&mut self, i: usize) -> Result<String> {
         let p = self.projects.get(i).cloned().ok_or_else(|| anyhow!("không có dự án này"))?;
-        if p.id == self.project.id {
-            bail!("đang mở dự án này — mở dự án khác trước rồi mới xóa");
-        }
         if crate::live::running_elsewhere(&p.out_root()).is_some() {
-            bail!("dự án \"{}\" đang dịch", p.meta.ten);
+            bail!("dự án \"{}\" đang dịch ở cửa sổ khác — dừng lần dịch đó trước", p.meta.ten);
+        }
+        // The open project gives way to its neighbour in the list.
+        let next = (p.id == self.project.id).then(|| self.projects.get(i + 1).or_else(|| i.checked_sub(1).and_then(|k| self.projects.get(k))).cloned());
+        if let Some(None) = next {
+            bail!("đây là dự án duy nhất — tạo dự án mới (n) trước rồi mới xóa");
+        }
+        if let Some(Some(n)) = next {
+            self.switch_project(n)?;
         }
         to_recycle_bin(&p.dir)?;
         self.scan_projects(false);
@@ -995,7 +1091,7 @@ impl App {
         if let Some(i) = self.rows().iter().position(|r| matches!(r, RowId::Proj(k) if self.projects.get(*k).is_some_and(|p| p.id == id))) {
             self.pos[PROJ] = i;
         }
-        Ok(format!("Đã tạo dự án \"{name}\" ({id}) và mở nó — kéo thả thư mục / file PDF vào cửa sổ để thêm sách."))
+        Ok(format!("Đã tạo dự án \"{name}\" ({id}) và mở nó — kéo thả thư mục / file vào cửa sổ để thêm sách."))
     }
 
     fn focused_pdf(&self) -> Option<usize> {
@@ -1019,6 +1115,7 @@ impl App {
                 self.refresh_status();
             }
             self.take_info();
+            self.follow_runs();
             if let Some(job) = self.job.take() {
                 self.suspend(term, job)?;
             }
@@ -1087,10 +1184,10 @@ impl App {
         let (mut found, mut bad) = (Vec::new(), Vec::new());
         for p in dropped_paths(text) {
             if p.is_dir() {
-                let mut inner: Vec<PathBuf> = std::fs::read_dir(&p).map(|d| d.flatten().map(|e| e.path()).filter(|x| is_pdf(x)).collect()).unwrap_or_default();
+                let mut inner: Vec<PathBuf> = std::fs::read_dir(&p).map(|d| d.flatten().map(|e| e.path()).filter(|x| tep::auto_picked(x)).collect()).unwrap_or_default();
                 inner.sort();
                 found.extend(inner);
-            } else if is_pdf(&p) {
+            } else if tep::supported(&p) {
                 found.push(p);
             } else {
                 bad.push(p.display().to_string());
@@ -1098,9 +1195,9 @@ impl App {
         }
         if found.is_empty() && !dropped_paths(text).iter().any(|p| p.is_dir()) {
             self.msg = match bad.first() {
-                Some(b) if Path::new(b).exists() => (format!("Không có file PDF ở: {b}"), true),
+                Some(b) if Path::new(b).exists() => (format!("Không có file dịch được ({}) ở: {b}", tep::NAMES), true),
                 Some(b) => (format!("Không nhận ra file hay thư mục: {}", clip(b, 60)), true),
-                None => ("Không có file PDF nào trong phần vừa thả vào.".into(), true),
+                None => ("Không có file nào dịch được trong phần vừa thả vào.".into(), true),
             };
             return;
         }
@@ -1354,6 +1451,41 @@ impl App {
         }));
     }
 
+    /// The files of one type that are shown and within the limits, and how many of them are ticked.
+    fn of_type(&self, g: char) -> (Vec<String>, usize) {
+        let l: Vec<String> = self.shown().into_iter().map(|i| self.pdfs[i].clone()).filter(|n| tep::group(Path::new(n)) == Some(g) && self.over(n).is_none()).collect();
+        let on = l.iter().filter(|n| self.book.sach.tep.contains(n)).count();
+        (l, on)
+    }
+
+    /// Tick every shown file of one type; when all of them are ticked already, untick them.
+    fn pick_type(&mut self, g: char) {
+        let label = tep::GROUPS.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or("");
+        let (files, on) = self.of_type(g);
+        if files.is_empty() {
+            self.msg = (format!("Không có file {label} nào đang hiện (trong giới hạn trang / MB)."), true);
+            return;
+        }
+        let mut list = self.book.sach.tep.clone();
+        let off = on == files.len();
+        if off {
+            list.retain(|n| !files.contains(n));
+        } else {
+            for n in &files {
+                if !list.contains(n) {
+                    list.push(n.clone());
+                }
+            }
+        }
+        let left = list.len();
+        let r = self.put("sach", "tep", str_array(list));
+        self.report(r.map(|_| match (off, left) {
+            (false, _) => format!("Đã đánh dấu mọi file {label} ({}) ✓ — tổng {left} file. Bấm {g} lần nữa = bỏ dấu.", files.len()),
+            (true, 0) => format!("Đã bỏ dấu {label}. Không còn dấu nào → dịch MỌI file; muốn chọn riêng thì đánh dấu loại cần dịch."),
+            (true, _) => format!("Đã bỏ dấu {} file {label} — còn {left} file.", files.len()),
+        }));
+    }
+
     fn focused(&self) -> Option<RowId> {
         let rows = self.rows();
         rows.get(self.pos[self.tab].min(rows.len().saturating_sub(1))).copied()
@@ -1411,6 +1543,8 @@ impl App {
             PhanTram => N(m.phan_tram as i64),
             GianCach => N(m.gian_cach_khoi_dong_ms as i64),
             SachCungLuc => N(m.sach_cung_luc as i64),
+            KhiXong => T(m.khi_xong.clone()),
+            TuChayLai => B(d.tu_chay_lai),
             Lo => N(d.lo as i64),
             LoTuDong => B(d.lo_tu_dong),
             GioiHan => N(d.gioi_han_giay as i64),
@@ -1466,6 +1600,7 @@ impl App {
             .map(|(c, n)| (c.to_string(), format!("{c}  {n}")))
             .collect(),
             Fid::TheLoai => crate::theloai::list().into_iter().map(|(id, name, about)| (id, format!("{name} — {about}"))).collect(),
+            Fid::KhiXong => crate::sys::AfterRun::ALL.iter().map(|a| (a.key().to_string(), a.label().to_string())).collect(),
             Fid::SapXep => SORTS.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect(),
             Fid::AModel => self
                 .acc()
@@ -1522,6 +1657,8 @@ impl App {
             PhanTram => self.put("may", "phan_tram", n.into()),
             GianCach => self.put("may", "gian_cach_khoi_dong_ms", n.into()),
             SachCungLuc => self.put("may", "sach_cung_luc", n.into()),
+            KhiXong => self.put("may", "khi_xong", t.into()),
+            TuChayLai => self.put("dich", "tu_chay_lai", b.into()),
             Lo => self.put("dich", "lo", n.into()),
             LoTuDong => self.put("dich", "lo_tu_dong", b.into()),
             GioiHan => self.put("dich", "gioi_han_giay", n.into()),
@@ -1901,6 +2038,7 @@ impl App {
             Btn::AllOff => self.set_all(false),
             Btn::PickShown => self.pick_shown(true),
             Btn::PickNone => self.pick_shown(false),
+            Btn::PickType(g) => self.pick_type(g),
             Btn::Usage => {
                 if let Some(i) = self.open_items().iter().position(|x| x.1 == How::Usage) {
                     let r = self.open_item(i);
@@ -2018,9 +2156,8 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => self.done = Some(Outcome::Quit),
             KeyCode::F(5) | KeyCode::Char('d') => self.button(Btn::Run),
             KeyCode::F(6) | KeyCode::Char('k') => self.button(Btn::Test),
-            KeyCode::F(n @ 1..=4) => self.set_tab(n as usize - 1),
-            KeyCode::Char(c @ '1'..='4') => self.set_tab(c as usize - '1' as usize),
-            KeyCode::Char('0') | KeyCode::F(10) => self.set_tab(PROJ),
+            KeyCode::F(n @ 1..=4) => self.set_tab(TAB_ORDER[n as usize - 1]),
+            KeyCode::Char(c @ '1'..='5') => self.set_tab(TAB_ORDER[c as usize - '1' as usize]),
             KeyCode::Tab | KeyCode::BackTab => {
                 let at = TAB_ORDER.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let n = TAB_ORDER.len();
@@ -2084,6 +2221,7 @@ impl App {
             }
             KeyCode::Char('c') if self.tab == 2 => self.button(Btn::PickShown),
             KeyCode::Char('u') if self.tab == 2 => self.button(Btn::PickNone),
+            KeyCode::Char(c) if self.tab == 2 && tep::GROUPS.iter().any(|g| g.0 == c) => self.button(Btn::PickType(c)),
             KeyCode::Delete | KeyCode::Char('x') if self.tab == 0 => self.button(Btn::Delete),
             KeyCode::Char('b') if self.tab == 0 => self.button(Btn::AllOn),
             KeyCode::Char('t') if self.tab == 0 => self.button(Btn::AllOff),
@@ -2120,7 +2258,7 @@ impl App {
 
     fn popup_len(&self) -> usize {
         match &self.popup {
-            Some(Popup::Pick { items, .. }) => items.len() + 1,
+            Some(Popup::Pick { f, items, .. }) => items.len() + usize::from(!fixed_list(*f)),
             Some(Popup::Add { .. }) => presets().len(),
             Some(Popup::Delete { .. } | Popup::Login { .. } | Popup::RemovePdf { .. } | Popup::DelProj { .. } | Popup::RemoveSrc { .. }) => 2,
             None => 0,
@@ -2172,7 +2310,7 @@ impl App {
             Popup::Pick { f, items, .. } => {
                 if let Some((v, _)) = items.get(i) {
                     self.set(f, Val::T(v.clone()));
-                } else {
+                } else if !fixed_list(f) {
                     self.open_editor(f, (f == Fid::TheLoai).then(String::new));
                 }
             }
@@ -2320,9 +2458,8 @@ impl App {
             Rect { x, width: width(title) as u16, ..area },
         );
         x += width(title) as u16 + 1;
-        for i in TAB_ORDER {
-            let t = TABS[i];
-            let label = format!(" {} {t} ", if i == PROJ { 0 } else { i + 1 });
+        for (n, i) in TAB_ORDER.into_iter().enumerate() {
+            let label = format!(" {} {} ", n + 1, TABS[i]);
             let w = width(&label) as u16;
             if x + w > area.x + area.width {
                 break;
@@ -2337,7 +2474,7 @@ impl App {
             hits.push((r, Hit::Tab(i)));
             x += w + 1;
         }
-        let hint = " Tab / 0–4 = đổi tab ";
+        let hint = " Tab / 1–5 = đổi tab ";
         if x + width(hint) as u16 <= area.x + area.width {
             f.render_widget(Paragraph::new(hint).style(Style::new().fg(Color::DarkGray)), Rect { x, width: area.x + area.width - x, ..area });
         }
@@ -2356,7 +2493,7 @@ impl App {
         let note = if self.book.sach.tai_khoan.is_empty() {
             String::new()
         } else {
-            format!("Sách này đang chọn riêng: {} (tab 2 Phiên, Phần cứng & Dịch)", self.book.sach.tai_khoan.join(", "))
+            format!("Sách này đang chọn riêng: {} (tab 3 Phiên, Phần cứng & Dịch)", self.book.sach.tai_khoan.join(", "))
         };
         let btns = [
             (Btn::Add, "+ Thêm (a)"),
@@ -2391,7 +2528,7 @@ impl App {
         self.draw_rows(f, inner, &rows, hits);
     }
 
-    /// Tab 2: the accounts of this book, its settings, the PC, how to translate.
+    /// Tab 3: the accounts of this book, its settings, the PC, how to translate.
     fn draw_session(&self, f: &mut Frame, body: Rect, hits: &mut Vec<(Rect, Hit)>) {
         let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(body);
         let n = self.reg.ai.len() as u16;
@@ -2422,7 +2559,7 @@ impl App {
         self.draw_rows(f, inner, &rows, hits);
     }
 
-    /// Tab 3: the PDFs of the folder as a small file explorer — search, sort,
+    /// Tab 4: the PDFs of the folder as a small file explorer — search, sort,
     /// size limits, tick the ones to translate.
     fn draw_pick(&self, f: &mut Frame, body: Rect, hits: &mut Vec<(Rect, Hit)>) {
         let [top, list_area] = Layout::vertical([Constraint::Length(4), Constraint::Min(5)]).areas(body);
@@ -2445,7 +2582,13 @@ impl App {
             todo.len()
         );
         let inner = self.boxed(f, list_area, title);
-        let btns = [(Btn::PickShown, "Đánh dấu hết đang hiện (c)"), (Btn::PickNone, "Bỏ hết dấu (u)")];
+        // One button per file type of the project: "PDF 3/12 (p)" = ticked / shown.
+        let types: Vec<(Btn, String)> = tep::GROUPS.iter().filter_map(|&(g, label)| {
+            let (l, on) = self.of_type(g);
+            (!l.is_empty()).then(|| (Btn::PickType(g), format!("{label} {on}/{} ({g})", l.len())))
+        }).collect();
+        let mut btns = vec![(Btn::PickShown, "Đánh dấu hết (c)"), (Btn::PickNone, "Bỏ hết dấu (u)")];
+        btns.extend(types.iter().map(|(b, l)| (*b, l.as_str())));
         let note_h = 2;
         let [note_area, head, list, btn_area] =
             Layout::vertical([Constraint::Length(note_h), Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(inner);
@@ -2458,13 +2601,13 @@ impl App {
             Span::styled("xanh lá", Style::new().fg(Color::Green)),
             Span::styled(" = đã dịch, ", Style::new().fg(Color::Gray)),
             Span::styled("xám", Style::new().fg(Color::DarkGray)),
-            Span::styled(" = vượt giới hạn. Kéo thả file / thư mục PDF vào đây để thêm (không chép) · / = tìm · Del = bỏ khỏi dự án · bấm chữ \"✓ đã dịch\" (phím o) = mở đọc.", Style::new().fg(Color::Gray)),
+            Span::styled(" = vượt giới hạn. Kéo thả file / thư mục vào đây để thêm (không chép) · / = tìm · Del = bỏ khỏi dự án · bấm chữ \"✓ đã dịch\" (phím o) = mở đọc.", Style::new().fg(Color::Gray)),
         ]);
         f.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), note_area);
         self.draw_header(f, head, hits);
         let rows: Vec<RowId> = shown.into_iter().map(RowId::Pdf).collect();
         if rows.is_empty() {
-            let t = if self.pdfs.is_empty() { "(dự án chưa có sách — kéo thả file / thư mục PDF vào cửa sổ này, hoặc tab 0 Dự án → + Thêm)" } else { "(không file nào khớp — sửa ô Tìm theo tên)" };
+            let t = if self.pdfs.is_empty() { "(dự án chưa có sách — kéo thả file / thư mục vào cửa sổ này, hoặc tab 2 Dự án → + Thêm)" } else { "(không file nào khớp — sửa ô Tìm theo tên)" };
             f.render_widget(Paragraph::new(t).style(Style::new().fg(Color::Yellow)), list);
         }
         self.draw_rows(f, list, &rows, hits);
@@ -2547,7 +2690,7 @@ impl App {
         Line::from(v)
     }
 
-    /// Tab 0: every project (how far, ticked for the next run) and the
+    /// Tab 2: every project (how far, ticked for the next run) and the
     /// open one's name and sources.
     fn draw_projects(&self, f: &mut Frame, body: Rect, hits: &mut Vec<(Rect, Hit)>) {
         let [left, right] = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)]).areas(body);
@@ -2573,7 +2716,7 @@ impl App {
         let summary = match st {
             Some(s) => {
                 let mut t = format!(
-                    "{} sách · {} xong · {} dở · {} chưa dịch · {} trang · {}% đoạn đã dịch",
+                    "{} sách · {} xong · {} dở · {} chưa dịch · {} trang · {}% đã dịch",
                     s.books, s.done, s.part, s.new, s.pages, s.pct()
                 );
                 if s.same > 0 {
@@ -2583,7 +2726,7 @@ impl App {
             }
             None => "Đang đếm…".to_string(),
         };
-        let btns = [(Btn::AddSrc, "+ Thêm thư mục / PDF (a)")];
+        let btns = [(Btn::AddSrc, "+ Thêm thư mục / file (a)")];
         let [sum_area, rows_area, btn_area, tip] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1), Constraint::Length(3)]).areas(inner);
         f.render_widget(Paragraph::new(summary).style(Style::new().fg(Color::LightGreen)).wrap(Wrap { trim: true }), sum_area);
@@ -2608,7 +2751,7 @@ impl App {
         let inner = self.boxed(f, right, " Sách của dự án — bấm tên để mở bản dịch ".into());
         let rows: Vec<RowId> = (0..self.pdfs.len()).map(RowId::Book).collect();
         if rows.is_empty() {
-            f.render_widget(Paragraph::new("(dự án chưa có sách — kéo thả file / thư mục PDF vào cửa sổ này)").style(Style::new().fg(Color::Yellow)), inner);
+            f.render_widget(Paragraph::new("(dự án chưa có sách — kéo thả file / thư mục vào cửa sổ này)").style(Style::new().fg(Color::Yellow)), inner);
         }
         self.draw_rows(f, inner, &rows, hits);
     }
@@ -2756,6 +2899,7 @@ impl App {
                     How::Text => "📄 ",
                     How::Usage => "⏱ ",
                     How::Install => "⚙ ",
+                    How::Terms => "↻ ",
                 };
                 let mut v = vec![Span::raw(format!(" {icon}{label}"))];
                 if *how == How::Folder && !path.exists() {
@@ -2774,7 +2918,9 @@ impl App {
                         let color = if st.books > 0 && st.done == st.books { Color::Green } else if st.translated > 0 { Color::Yellow } else { Color::LightBlue };
                         v.push(Span::styled(format!(" {:>3}% ", st.pct()), Style::new().fg(color).add_modifier(Modifier::BOLD)));
                         v.push(Span::styled(format!("{} sách · {} ✓ · {} dở", st.books, st.done, st.part), dim));
-                        if let Some(t) = &st.last_run {
+                        if st.running {
+                            v.push(Span::styled(" · ĐANG DỊCH", Style::new().fg(Color::LightGreen).add_modifier(Modifier::BOLD)));
+                        } else if let Some(t) = &st.last_run {
                             v.push(Span::styled(format!(" · chạy {t}"), dim));
                         }
                     }
@@ -2827,6 +2973,7 @@ impl App {
                     Kind::Pick => {
                         let t = self.get(fid).t();
                         let t = SORTS.iter().find(|x| fid == Fid::SapXep && x.0 == t).map(|x| x.1.to_string()).unwrap_or(t);
+                        let t = if fid == Fid::KhiXong { crate::sys::AfterRun::from_key(&t).unwrap_or(crate::sys::AfterRun::Nothing).label().to_string() } else { t };
                         let t = if fid == Fid::TheLoai { crate::theloai::find(&t).map(|g| g.ten).unwrap_or(format!("{t} (không đọc được!)")) } else { t };
                         let shown = if t.is_empty() { "(mặc định của chương trình)".to_string() } else { t };
                         v.push(Span::styled(format!("{shown} ▾"), Style::new().add_modifier(Modifier::BOLD)));
@@ -2891,7 +3038,7 @@ impl App {
             Some(RowId::Proj(i)) => {
                 let p = self.projects.get(i);
                 let id = p.map(|p| p.id.clone()).unwrap_or_default();
-                format!("Enter / bấm tên = mở dự án này (tab 1–4 đổi theo) · Space / bấm ô [ ] = đánh dấu để F5 dịch nối tiếp (ví dụ cả đêm) · n = dự án mới · Del = xóa dự án  [{id}]")
+                format!("Enter / bấm tên = mở dự án này (tab 3–5 đổi theo) · Space / bấm ô [ ] = đánh dấu để F5 dịch nối tiếp (ví dụ cả đêm) · n = dự án mới · Del = xóa dự án  [{id}]")
             }
             Some(RowId::Src(_)) => "Enter / bấm = mở thư mục / file · Del = bỏ nguồn này khỏi dự án (file vẫn ở chỗ cũ, bản dịch vẫn giữ).".to_string(),
             Some(RowId::Pdf(i)) => {
@@ -2949,7 +3096,9 @@ impl App {
         let (title, lines, items): (String, Vec<String>, Vec<String>) = match &self.popup {
             Some(Popup::Pick { f: fid, items, .. }) => {
                 let mut v: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
-                v.push(if *fid == Fid::TheLoai { "＋ Tạo thể loại riêng (gõ tên, chép từ thể loại đang chọn)…" } else { "✎ Gõ tên khác…" }.into());
+                if !fixed_list(*fid) {
+                    v.push(if *fid == Fid::TheLoai { "＋ Tạo thể loại riêng (gõ tên, chép từ thể loại đang chọn)…" } else { "✎ Gõ tên khác…" }.into());
+                }
                 (format!(" {} ", meta(*fid).0), Vec::new(), v)
             }
             Some(Popup::Add { .. }) => (" Thêm tài khoản AI ".into(), vec!["Chọn loại tài khoản:".into()], presets().iter().map(|(l, _)| l.to_string()).collect()),
@@ -2961,7 +3110,7 @@ impl App {
                 " Bỏ sách khỏi dự án ".into(),
                 vec![
                     format!("Bỏ \"{}\" khỏi dự án \"{}\"?", clip(name, 60), self.project.meta.ten),
-                    "File PDF vẫn ở chỗ cũ, không bị xóa.".into(),
+                    "File gốc vẫn ở chỗ cũ, không bị xóa.".into(),
                     "Bản dịch đã lưu vẫn giữ: thêm lại là dịch tiếp.".into(),
                 ],
                 vec!["Bỏ khỏi dự án".into(), "Thôi".into()],
@@ -3045,20 +3194,22 @@ impl App {
 /// Status of one PDF: its work under `work` (found by its hash, or by
 /// name for old work), how far it is, its translated PDF (in the project's
 /// `out` folder, else a `da-dich` beside the PDF, else in its work folder).
-fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, genre: &str, hash: &dyn Fn(&Path) -> Option<String>) -> PdfInfo {
+pub(crate) fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, sach: &config::Sach, hash: &dyn Fn(&Path) -> Option<String>) -> PdfInfo {
+    let (lang, genre) = (&sach.ngon_ngu, &sach.the_loai);
     let stem = pdf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let beside = pdf.parent().map(|d| d.join("da-dich")).unwrap_or_default();
-    let name = format!("{stem}.{lang}.pdf");
+    let ext = pdf.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "pdf".into());
+    let name = format!("{stem}.{lang}.{ext}");
     let full = [out_dir.join(&name), beside.join(&name)].into_iter().find(|p| p.is_file());
     let dir = crate::work_dir_of(work, pdf, hash);
-    let prog = dir.as_ref().and_then(|d| crate::progress_of(d, pdf, figure, genre));
+    let prog = dir.as_ref().and_then(|d| crate::progress_of(d, pdf, sach));
     let newest_in = |d: &Path| -> Option<PathBuf> {
         let pre = format!("{stem}.{lang}.");
         std::fs::read_dir(d)
             .ok()?
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&pre)) && is_pdf(p))
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&pre)) && p.is_file() && p.extension().is_some_and(|x| x.to_string_lossy() == *ext))
             .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
     };
     let out = full
@@ -3075,13 +3226,13 @@ fn pdf_info(pdf: &Path, out_dir: &Path, work: &Path, lang: &str, figure: bool, g
         Some(p) if p.xong && (p.trang.is_empty() || has_full) => PdfState::Done,
         // Counted from old work (an older reader): the finished book wins.
         Some(p) if p.uoc_tinh && old_ok && (has_full || dir.as_ref().is_some_and(|d| d.join(&name).is_file())) => PdfState::Done,
-        Some(p) if p.da_dich > 0 => PdfState::Part(((p.da_dich * 100) / p.doan.max(1)).min(99) as u32, p.uoc_tinh),
+        Some(p) if p.units().0 > 0 => PdfState::Part(((p.units().0 * 100) / p.units().1.max(1)).min(99) as u32, p.uoc_tinh),
         _ if has_full => PdfState::Done,
         _ => PdfState::New,
     };
     let elsewhere = out.as_ref().is_some_and(|o| !o.starts_with(out_dir));
     let m = std::fs::metadata(pdf).ok();
-    PdfInfo { state, bytes: m.as_ref().map(|m| m.len()).unwrap_or(0), modified: m.and_then(|m| m.modified().ok()), pages: None, out, work: dir, same_as: None, elsewhere }
+    PdfInfo { state, units: prog.as_ref().map(|p| p.units()), bytes: m.as_ref().map(|m| m.len()).unwrap_or(0), modified: m.and_then(|m| m.modified().ok()), pages: None, out, work: dir, same_as: None, elsewhere }
 }
 
 /// A folder in Explorer, a file in its default program (`text` = Notepad).
@@ -3104,28 +3255,45 @@ pub(crate) fn open_path(p: &Path, text: bool) -> Result<()> {
     Ok(())
 }
 
-/// Into the Recycle Bin (Windows), so a mistake can be undone.
+/// The first file under `p` another program holds open.
+#[cfg(windows)]
+fn file_in_use(p: &Path) -> Option<PathBuf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    if p.is_dir() {
+        return std::fs::read_dir(p).ok()?.flatten().find_map(|e| file_in_use(&e.path()));
+    }
+    const SHARING_VIOLATION: i32 = 32;
+    let e = std::fs::OpenOptions::new().read(true).share_mode(0).open(p).err()?;
+    (e.raw_os_error() == Some(SHARING_VIOLATION)).then(|| p.to_path_buf())
+}
+
+/// A file or folder into the Recycle Bin (Windows), so a mistake can be undone.
 fn to_recycle_bin(p: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let st = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:P2P_XOA, 'OnlyErrorDialogs', 'SendToRecycleBin')",
-            ])
+        if let Some(f) = file_in_use(p) {
+            bail!("chưa xóa được: chương trình khác đang mở {} — đóng file đó rồi xóa lại", f.display());
+        }
+        let call = if p.is_dir() { "DeleteDirectory" } else { "DeleteFile" };
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; \
+                 try {{ [Microsoft.VisualBasic.FileIO.FileSystem]::{call}($env:P2P_XOA, 'OnlyErrorDialogs', 'SendToRecycleBin') }} \
+                 catch {{ [Console]::Out.Write($_.Exception.GetBaseException().Message); exit 1 }}"
+            ))
             .env("P2P_XOA", p)
             .creation_flags(0x0800_0000)
-            .status()
+            .output()
             .context("gọi Thùng rác")?;
-        if !st.success() || p.exists() {
-            bail!("không chuyển được {} vào Thùng rác (file đang mở ở chương trình khác?)", p.display());
+        if !out.status.success() || p.exists() {
+            let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            bail!("không chuyển được {} vào Thùng rác: {}", p.display(), if why.is_empty() { "Windows không báo lý do" } else { &why });
         }
     }
     #[cfg(not(windows))]
-    std::fs::remove_file(p).with_context(|| format!("xóa {}", p.display()))?;
+    if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.with_context(|| format!("xóa {}", p.display()))?;
     Ok(())
 }
 
@@ -3202,9 +3370,13 @@ mod tests {
         let ka = format!("{label}/a.pdf");
         assert_eq!(a.pdfs, [ka.clone()]);
         assert!(a.book_path.starts_with(d.join("kho").join("du-an")), "{}", a.book_path.display());
-        a.set_tab(0);
+        // Accounts first, then projects.
+        assert_eq!(a.tab, 0);
+        a.on_key(KeyEvent::from(KeyCode::Char('2')));
+        assert_eq!(a.tab, PROJ);
+        a.on_key(KeyEvent::from(KeyCode::Char('1')));
         let s = screen(&mut a);
-        assert!(s.contains("Tài khoản AI") && s.contains("claude"), "{s}");
+        assert!(s.contains("1 Tài khoản AI") && s.contains("2 Dự án") && s.contains("claude"), "{s}");
         // Add a second Claude: own login folder, shared file.
         a.popup = Some(Popup::Add { sel: 0 });
         a.popup_choose(0);
@@ -3297,16 +3469,30 @@ mod tests {
         assert_eq!(a.book.sach.tep, [kl.clone()]);
         a.pick_shown(false);
         assert!(a.book.sach.tep.is_empty());
-        // Tab 2 holds the book, the PC and the run settings together.
+        // Counting again during a run: new state shown, same book in focus.
+        let at = a.rows().iter().position(|r| matches!(r, RowId::Pdf(i) if a.pdfs[*i] == kl)).unwrap();
+        a.pos[a.tab] = at;
+        std::fs::remove_file(out.join("a.vi.pdf")).unwrap();
+        a.recount(true);
+        assert_eq!(a.focused_pdf().map(|i| a.pdfs[i].clone()), Some(kl.clone()));
+        assert_ne!(a.state(&ka), PdfState::Done);
+        std::fs::write(out.join("a.vi.pdf"), b"%PDF").unwrap();
+        a.recount(true);
+        assert_eq!(a.state(&ka), PdfState::Done);
+        // Tab 3 holds the book, the PC and the run settings together.
         a.set_tab(1);
         let s = screen(&mut a);
         assert!(s.contains("Phần cứng") && s.contains("Cách dịch") && s.contains("Cài đặt dự án"), "{s}");
-        // Tab 4: folders to open and the books with their buttons.
+        assert!(s.contains("Khi dịch xong") && s.contains("Tự chạy lại"), "{s}");
+        a.set(Fid::KhiXong, Val::T("tat".into()));
+        assert_eq!(config::load(&a.book_path).unwrap().may.khi_xong, "tat");
+        assert!(screen(&mut a).contains(crate::sys::AfterRun::Shutdown.label()));
+        // Tab 5: folders to open and the books with their buttons.
         a.set_tab(3);
         let s = screen(&mut a);
         assert!(s.contains("Mở nhanh") && s.contains("Sách đã dịch") && s.contains("[Bản dịch]"), "{s}");
         assert_eq!(a.info[&ka].out.as_deref(), Some(out.join("a.vi.pdf").as_path()));
-        // Tab 0: projects. A new one opens; ticking queues it for F5; the
+        // Tab 2: projects. A new one opens; ticking queues it for F5; the
         // source of the first can be taken out (its file stays).
         a.set_tab(PROJ);
         let first = a.project.id.clone();
@@ -3331,7 +3517,7 @@ mod tests {
         assert!(a.pdfs == [ka.clone()] && ext.join(long).is_file());
         a.remove_pdf(&ka).unwrap();
         assert!(a.pdfs.is_empty() && d.join("a.pdf").is_file());
-        // Lo / waiting for the plan limit are settings of tab 2.
+        // Lo / waiting for the plan limit are settings of tab 3.
         assert_eq!(a.book.dich.lo, 8000);
         a.set(Fid::ChoHanMuc, Val::B(false));
         assert!(std::fs::read_to_string(&a.book_path).unwrap().contains("cho_han_muc = false"));
@@ -3357,6 +3543,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Puts small folders into the real Recycle Bin: run by hand
+    /// (`cargo test recycle -- --ignored`).
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn projects_go_to_the_recycle_bin() {
+        let _g = crate::duan::tests::HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("pdf2pdf-ui-xoa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut a = app(&d);
+        let (first, dir) = (a.project.id.clone(), a.project.dir.clone());
+        let at = |a: &App, id: &str| a.projects.iter().position(|p| p.id == id).unwrap();
+        // The only project stays.
+        assert!(a.delete_project(0).is_err() && dir.is_dir());
+        a.new_project("Mạch máu").unwrap();
+        let (second, dir2) = (a.project.id.clone(), a.project.dir.clone());
+        // A translated book open in a reader: refused, and the file is named.
+        let pdf = dir.join("da-dich").join("mở.vi.pdf");
+        std::fs::create_dir_all(pdf.parent().unwrap()).unwrap();
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let held = std::fs::File::open(&pdf).unwrap();
+        let i = at(&a, &first);
+        let e = a.delete_project(i).unwrap_err().to_string();
+        assert!(e.contains("mở.vi.pdf") && pdf.is_file(), "{e}");
+        drop(held);
+        a.delete_project(i).unwrap();
+        assert!(!dir.exists() && a.project.id == second && a.projects.len() == 1);
+        // Deleting the open one opens the other.
+        a.new_project("Lồng ngực").unwrap();
+        let third = a.project.id.clone();
+        a.switch_project(crate::duan::Project::find(&second).unwrap()).unwrap();
+        a.scan_projects(false);
+        let i = at(&a, &second);
+        a.delete_project(i).unwrap();
+        assert!(!dir2.exists() && a.project.id == third && a.projects.len() == 1);
+        std::env::remove_var("PDF2PDF_HOME");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn progress_is_found_by_name_or_hash() {
         let d = std::env::temp_dir().join(format!("pdf2pdf-ui-prog-{}", std::process::id()));
@@ -3372,12 +3597,45 @@ mod tests {
         let p = crate::Progress { ten: "Sach A.pdf".into(), kich_thuoc: 8, doan: 200, da_dich: 114, ..Default::default() };
         std::fs::write(mine.join(crate::PROGRESS_FILE), serde_json::to_vec(&p).unwrap()).unwrap();
         let hashes = Hashes::load(&work);
-        let i = pdf_info(&books.join("Sach A.pdf"), &d.join("out"), &work, "vi", false, "y-khoa", &|p| hashes.get(p));
+        let i = pdf_info(&books.join("Sach A.pdf"), &d.join("out"), &work, &config::Sach::default(), &|p| hashes.get(p));
         assert_eq!(i.state, PdfState::Part(57, false));
         assert_eq!(i.work.as_deref(), Some(mine.as_path()));
         // Not translated anywhere.
         std::fs::write(books.join("B.pdf"), b"%PDF b").unwrap();
-        assert_eq!(pdf_info(&books.join("B.pdf"), &d.join("out"), &work, "vi", false, "y-khoa", &|p| hashes.get(p)).state, PdfState::New);
+        assert_eq!(pdf_info(&books.join("B.pdf"), &d.join("out"), &work, &config::Sach::default(), &|p| hashes.get(p)).state, PdfState::New);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn files_are_ticked_by_type() {
+        let _g = crate::duan::tests::HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("pdf2pdf-ui-type-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["b.pdf", "x.srt", "y.vtt"] {
+            std::fs::write(d.join(n), b"1").unwrap();
+        }
+        let mut a = app(&d);
+        a.set_tab(2);
+        let ticked = |a: &App| {
+            let mut v: Vec<String> = a.book.sach.tep.iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect();
+            v.sort();
+            v
+        };
+        let press = |a: &mut App, c| a.on_key(KeyEvent::from(KeyCode::Char(c)));
+        press(&mut a, 's');
+        assert_eq!(ticked(&a), ["x.srt", "y.vtt"]);
+        press(&mut a, 'p');
+        assert_eq!(ticked(&a), ["a.pdf", "b.pdf", "x.srt", "y.vtt"]);
+        let s = screen(&mut a);
+        assert!(s.contains("PDF 2/2 (p)") && s.contains("(s)") && !s.contains("(m)"), "{s}");
+        press(&mut a, 's');
+        assert_eq!(ticked(&a), ["a.pdf", "b.pdf"]);
+        // No Markdown file here: nothing changes.
+        press(&mut a, 'm');
+        assert_eq!(ticked(&a), ["a.pdf", "b.pdf"]);
+        press(&mut a, 'p');
+        assert!(ticked(&a).is_empty() && a.msg.0.contains("MỌI file"), "{}", a.msg.0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
