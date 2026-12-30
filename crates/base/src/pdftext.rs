@@ -252,6 +252,10 @@ pub struct TLine {
     pub font: u32,
     #[serde(default)]
     pub color: u32,
+    /// odt-agent: the line starts with a list bullet: where the text after it
+    /// starts, and the bullet's own colour.
+    #[serde(default)]
+    pub bullet: Option<(f32, u32)>,
 }
 
 impl TLine {
@@ -291,6 +295,49 @@ pub struct SrcBlock {
     /// odt-agent: typeface from the content stream's fonts (Some(true) = sans).
     #[serde(default)]
     pub sans: Option<bool>,
+    /// odt-agent: a list item whose lines hang beside its bullet: distance from
+    /// the bullet to the text (0 = none) and the bullet's colour 0xRRGGBB.
+    #[serde(default)]
+    pub hang: f32,
+    #[serde(default)]
+    pub bullet_color: u32,
+}
+
+/// odt-agent: signs that only ever start a list item (a dash may be a dash).
+pub fn is_bullet(c: char) -> bool {
+    matches!(
+        c,
+        '•' | '▪' | '◦' | '■' | '□' | '●' | '○' | '◆' | '◇' | '♦' | '❖' | '➢' | '➤' | '►' | '▶' | '▸' | '✓' | '✔'
+    )
+}
+
+fn has_bullet(t: &str) -> bool {
+    let mut c = t.trim_start().chars();
+    c.next().is_some_and(is_bullet) && c.next().is_some_and(char::is_whitespace)
+}
+
+fn bullet_of(g: &[&Glyph]) -> Option<(f32, u32)> {
+    let mut it = g.iter().filter(|g| !g.text.trim().is_empty());
+    let b = it.next()?;
+    let mut c = b.text.trim().chars();
+    if !c.next().is_some_and(is_bullet) || c.next().is_some() {
+        return None;
+    }
+    it.next().map(|t| (t.x, b.color))
+}
+
+/// odt-agent: a bracket that goes on with the sentence, "(CASE 2-1).", not the
+/// label of a list item, "(B) …".
+fn opens_aside(t: &str) -> bool {
+    t.strip_prefix('(').is_some_and(|r| r.chars().take(5).all(|c| c != ')'))
+}
+
+/// odt-agent: text no reader could make sense of: far more letters on a line
+/// than fit at its type size, lines printed over each other in one string.
+/// An AI asked to translate it makes something up.
+fn jumbled(text: &str, width: f32, lines: usize, size: f32) -> bool {
+    let n = text.chars().filter(|c| !c.is_whitespace()).count();
+    n >= 30 && (n as f32) * 0.2 * size > width * lines.max(1) as f32
 }
 
 /// The page split into blocks, or why it cannot be (then the model reads the image).
@@ -901,6 +948,20 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
         if !sz.is_empty() {
             l.size = median(&mut sz);
         }
+        // odt-agent: a line of small capitals between full-size marks, "(CASE
+        // 2-1).", is a line of the full size, not a label.
+        let mut marks: Vec<f32> =
+            l.g.iter()
+                .filter(|&&i| matches!(glyphs[i].text.trim(), "(" | ")" | "." | ","))
+                .map(|&i| glyphs[i].size)
+                .collect();
+        let caps = !l.g.iter().any(|&i| glyphs[i].text.chars().any(char::is_lowercase));
+        if caps && marks.len() >= 2 {
+            let m = median(&mut marks);
+            if m > 1.1 * l.size && m < 1.4 * l.size {
+                l.size = m;
+            }
+        }
         let mut bs: Vec<f32> =
             l.g.iter()
                 .filter(|&&i| (glyphs[i].size - l.size).abs() < 0.1 * l.size)
@@ -917,6 +978,9 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
         let host = (0..lines.len()).filter(|&j| j != k).find(|&j| {
             let h = &lines[j];
             small.size < 0.85 * h.size
+                // odt-agent: a drop cap ("L", 90 pt) is no line to hang
+                // superscripts on: it took in every line around it.
+                && !(h.g.len() <= 2 && h.size > 2.0 * small.size && (h.size > 2.5 * small.size || small.g.len() >= 4))
                 && (small.base - h.base).abs() <= 0.6 * h.size
                 && small.x0 <= h.x1 + 1.0 * h.size
                 && small.x1 >= h.x0 - 1.0 * h.size
@@ -994,7 +1058,7 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
             break;
         }
     }
-    lines
+    let mut out: Vec<TLine> = lines
         .into_iter()
         .map(|mut l| {
             l.g.sort_by(|&a, &b| glyphs[a].x.total_cmp(&glyphs[b].x));
@@ -1047,12 +1111,65 @@ pub fn make_lines_gap(glyphs: &[Glyph], gutters: &[(f32, f32)], gap_em: f32) -> 
                 italic: ni * 2 > n,
                 visible: nv * 2 > n,
                 cell: false,
+                bullet: bullet_of(&l.g.iter().map(|&i| &glyphs[i]).collect::<Vec<_>>()),
                 font: top(&fonts),
                 color: top(&colors),
             }
         })
         .filter(|l| !l.text.is_empty())
-        .collect()
+        .collect();
+    join_drop_caps(&mut out);
+    out
+}
+
+/// odt-agent: a drop cap is the first letter of the line at its top ("L" +
+/// "ewy body dementia"). The letter goes to that line, and the lines beside it
+/// start at the edge of the text under it: one paragraph again.
+fn join_drop_caps(lines: &mut Vec<TLine>) {
+    let mut k = 0;
+    while k < lines.len() {
+        let c = lines[k].clone();
+        let letter = c.text.chars().count() == 1 && c.text.chars().all(char::is_alphabetic);
+        let mut beside: Vec<usize> = Vec::new();
+        if letter {
+            beside = (0..lines.len())
+                .filter(|&j| {
+                    let l = &lines[j];
+                    j != k
+                        && c.size > 2.0 * l.size
+                        && l.x0 >= c.x0 + 0.2 * c.size
+                        && l.x0 - c.x1 < 1.5 * l.size
+                        && l.base > c.base - 0.8 * c.size
+                        && l.base < c.base + 0.3 * l.size
+                })
+                .collect();
+            beside.sort_by(|&a, &b| lines[a].base.total_cmp(&lines[b].base));
+        }
+        if beside.len() < 2 || !lines[beside[0]].text.starts_with(char::is_alphabetic) {
+            k += 1;
+            continue;
+        }
+        let first = beside[0];
+        let size = lines[first].size;
+        // The letter's side bearing may reach into the gutter: the edge is
+        // that of the lines right under it.
+        let edge = lines
+            .iter()
+            .filter(|l| (l.size / size - 1.0).abs() < 0.1)
+            .filter(|l| l.base > c.base + 0.3 * size && l.base < c.base + 2.5 * size)
+            .map(|l| l.x0)
+            .filter(|x| (x - c.x0).abs() < 0.2 * c.size)
+            .fold(f32::MAX, f32::min);
+        let edge = if edge < f32::MAX { edge } else { c.x0 };
+        // "A 45-year-old man", "I have": a word of its own keeps its space.
+        let apart = lines[first].text.starts_with(char::is_uppercase)
+            || (matches!(c.text.as_str(), "A" | "I") && lines[first].x0 - c.x1 > 0.6 * size);
+        lines[first].text = format!("{}{}{}", c.text, if apart { " " } else { "" }, lines[first].text);
+        for &j in &beside {
+            lines[j].x0 = edge;
+        }
+        lines.remove(k);
+    }
 }
 
 /// odt-agent: the narrowest gap that is a space in this line, in ems. Usually
@@ -1114,6 +1231,11 @@ fn mark_cells(lines: &mut [TLine], col: &[usize], body: &[f32]) {
     // antidepressant with dopaminergic" | "Start with 150 mg daily…"). Three
     // columns of running text are body size, and a found gutter keeps them
     // apart anyway.
+    // odt-agent: a title is no cell, whatever small lines stand beside it.
+    let lead = body.iter().copied().fold(0.0f32, f32::max);
+    let title = |l: &TLine| {
+        lead > 0.5 && l.size > 1.5 * lead && l.text.chars().filter(|c| c.is_alphabetic()).count() >= 4
+    };
     let small_size = |l: &TLine| body.iter().any(|b| *b > 0.5 && l.size < 0.92 * b);
     let small = |l: &TLine| small_size(l) && l.x1 - l.x0 < 20.0 * l.size;
     let cellish = |l: &TLine| short(l) || small(l);
@@ -1217,7 +1339,7 @@ fn mark_cells(lines: &mut [TLine], col: &[usize], body: &[f32]) {
         }
     }
     for (l, c) in lines.iter_mut().zip(cell) {
-        l.cell = c;
+        l.cell = c && !title(l);
     }
 }
 
@@ -1280,6 +1402,9 @@ fn starts_item(t: &str) -> bool {
         '•' | '·' | '▪' | '◦' | '■' | '□' | '●' | '○' | '–' | '—' | '-' | '*'
     ) {
         return t.chars().nth(1).is_some_and(char::is_whitespace);
+    }
+    if is_bullet(c0) {
+        return has_bullet(t);
     }
     let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
     if !digits.is_empty() && digits.len() <= 3 {
@@ -1399,6 +1524,39 @@ fn join_bands(groups: Vec<(usize, Vec<usize>)>, lines: &[TLine], lband: &[usize]
     groups.into_iter().flatten().collect()
 }
 
+/// odt-agent: a short small line is taken for a label of a figure and stays as
+/// printed; the subheads and row names of a table set in small type are such
+/// lines too ("Required features"). One that stands in running small text is
+/// text: flush with it right above or below, or on the row of it.
+fn text_labels(blocks: &mut [SrcBlock], label: &[bool]) {
+    let words = |b: &SrcBlock| {
+        !b.text.contains(['@', '/']) && b.text.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 3)
+    };
+    let mut open: Vec<usize> = (0..blocks.len()).filter(|&i| label[i] && words(&blocks[i])).collect();
+    let mut text: Vec<usize> = (0..blocks.len())
+        .filter(|&i| {
+            let b = &blocks[i];
+            matches!(b.kind.as_str(), "footnote" | "list_item" | "paragraph")
+                && b.translate
+                && (b.lines >= 2 || b.text.chars().count() >= 30 || has_bullet(&b.text))
+        })
+        .collect();
+    while let Some(p) = open.iter().position(|&i| {
+        let b = &blocks[i];
+        text.iter().any(|&j| {
+            let o = &blocks[j];
+            let gap = (o.rect[1] - b.rect[3]).max(b.rect[1] - o.rect[3]);
+            let flush = (o.rect[0] - b.rect[0]).abs() < 1.5 && gap < 1.5 * b.size;
+            let row = (o.rect[1] - b.rect[1]).abs() < 0.3 * b.size && o.rect[0] > b.rect[2];
+            (o.size / b.size - 1.0).abs() < 0.2 && (flush || row)
+        })
+    }) {
+        let i = open.remove(p);
+        blocks[i].kind = "footnote".into();
+        text.push(i);
+    }
+}
+
 /// Join the lines of a block into flowing text (hyphenated words re-joined).
 /// odt-agent: a line that ends although the next line's first word would
 /// have fitted after it ends on purpose: a name in a list of names, a line of
@@ -1455,6 +1613,74 @@ fn join_lines(lines: &[&TLine]) -> String {
         }
     }
     out
+}
+
+/// odt-agent: the gutter beside a sidebar ("KEY POINTS" in the margin): too
+/// little text for `find_gutters`, so its lines and those of the prose beside
+/// it were read in turn. Five or more small lines flush at one x, next to five
+/// or more lines of prose, on baselines of their own (in a table the rows line
+/// up), and hardly a line of the page across the strip between.
+fn side_column(glyphs: &[Glyph], body: f32) -> Option<(f32, f32)> {
+    struct Run {
+        x0: f32,
+        x1: f32,
+        y: f32,
+        size: f32,
+        n: usize,
+    }
+    if body <= 0.5 {
+        return None;
+    }
+    let mut gs: Vec<&Glyph> = glyphs
+        .iter()
+        .filter(|g| g.size > 0.5 && g.x.is_finite() && g.y.is_finite() && !g.text.trim().is_empty())
+        .collect();
+    gs.sort_by(|a, b| ((a.y * 2.0).round()).total_cmp(&(b.y * 2.0).round()).then(a.x.total_cmp(&b.x)));
+    let mut runs: Vec<Run> = Vec::new();
+    for g in gs {
+        match runs.last_mut() {
+            Some(r) if (r.y - g.y).abs() <= 0.6 && g.x - r.x1 < 0.9 * g.size.max(r.size) => {
+                r.x1 = r.x1.max(glyph_x1(g));
+                r.size = r.size.max(g.size);
+                r.n += 1;
+            }
+            _ => runs.push(Run { x0: g.x, x1: glyph_x1(g), y: g.y, size: g.size, n: 1 }),
+        }
+    }
+    let small = |r: &Run| r.size < 0.92 * body && r.n >= 8;
+    let prose = |r: &Run| (r.size / body - 1.0).abs() <= 0.12 && r.x1 - r.x0 > 15.0 * body;
+    for s in runs.iter().filter(|r| small(r)) {
+        // The sidebar's lines from this one down, a line step (or a paragraph
+        // gap) apart.
+        let mut side: Vec<&Run> = Vec::new();
+        for r in runs.iter().filter(|r| small(r) && (r.x0 - s.x0).abs() < 1.0 && r.y >= s.y) {
+            if side.last().is_some_and(|l| r.y - l.y > 3.0 * r.size) {
+                break;
+            }
+            side.push(r);
+        }
+        if side.len() < 5 {
+            continue;
+        }
+        let (y0, y1) = (s.y - body, side[side.len() - 1].y + body);
+        let (sx0, sx1) = (s.x0, side.iter().map(|r| r.x1).fold(f32::MIN, f32::max));
+        // A short sidebar stands beside few lines: the prose goes on under it.
+        let main: Vec<&Run> = runs.iter().filter(|r| prose(r) && r.y > y0 && r.y < y1 + 8.0 * body).collect();
+        if main.len() < 5 || main.iter().filter(|r| r.y < y1).count() < 2 {
+            continue;
+        }
+        let (mx0, mx1) = (
+            main.iter().map(|r| r.x0).fold(f32::MAX, f32::min),
+            main.iter().map(|r| r.x1).fold(f32::MIN, f32::max),
+        );
+        let g = if mx1 < sx0 { (mx1, sx0) } else { (sx1, mx0) };
+        let level = side.iter().filter(|r| main.iter().any(|m| (m.y - r.y).abs() < 0.1 * body)).count();
+        let across = runs.iter().filter(|r| r.x0 < g.0 - 1.0 && r.x1 > g.1 + 1.0).count();
+        if g.1 - g.0 >= 0.6 * body && level * 2 < side.len() && across <= 2 {
+            return Some(g);
+        }
+    }
+    None
 }
 
 /// Split the page into blocks. `None`: no usable text layer (scanned page,
@@ -1667,6 +1893,9 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
             }
         }
     }
+    if gutters.is_empty() && !ocr {
+        gutters.extend(side_column(&pg.glyphs, body_sizes.iter().copied().fold(0.0, f32::max)));
+    }
     let bands = gutter_bands(&pg.glyphs, &gutters, &body_sizes);
     if std::env::var_os("ODT_DEBUG_BANDS").is_some() {
         eprintln!("bands {bands:?} body {body_sizes:?}");
@@ -1810,7 +2039,14 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
                             || step < 0.3 * pl.size;
                         // Not under the block (a cell or label to the side).
                         let apart = l.x0 > pl.x1 + 0.5 * l.size || l.x1 < first.x0 - 0.5 * l.size;
-                        let item = starts_item(&l.text) && (cur.len() > 1 || starts_item(&first.text));
+                        let item = starts_item(&l.text) && (cur.len() > 1 || starts_item(&first.text))
+                            || has_bullet(&l.text)
+                            // odt-agent: back at the bullet's edge after lines
+                            // hanging beside it: the item is over.
+                            || (has_bullet(&first.text)
+                                && cur.len() > 1
+                                && pl.x0 > first.x0 + 0.5 * l.size
+                                && l.x0 < pl.x0 - 0.5 * l.size);
                         // The previous line stopped short: the paragraph ended there.
                         // odt-agent: measured on the block once it has two lines
                     // (a caption beside a figure is narrower than its column).
@@ -1819,7 +2055,9 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
                     } else {
                         col_right
                     };
-                    let short = pl.x1 < right - 2.0 * pl.size && ends_sentence(&pl.text);
+                    // odt-agent: a bracket goes on with the sentence ("… (TABLE 2-2)"
+                    // / "(CASE 2-1).").
+                    let short = pl.x1 < right - 2.0 * pl.size && ends_sentence(&pl.text) && !opens_aside(&l.text);
                         // odt-agent: hanging indent (a reference list): the first
                         // line is full and the next ones are indented. Not a new
                         // paragraph when the line does not end a sentence, the
@@ -1882,6 +2120,8 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
     let gband: Vec<usize> = groups.iter().map(|(_, idx)| lband[idx[0]]).collect();
     // odt-agent: blocks made heading only by the soft size rule (see below).
     let mut soft_marks: Vec<bool> = Vec::new();
+    // odt-agent: short small lines taken for labels (see `text_labels`).
+    let mut label_marks: Vec<bool> = Vec::new();
     let mut blocks: Vec<SrcBlock> = groups
         .into_iter()
         .map(|(c, idx)| {
@@ -1957,6 +2197,7 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
                 || (bold && ls.len() <= 3 && n_chars < 150)
                 || (role == Some("heading") && ls.len() <= 3 && n_chars < 200 && !caption_like);
             let mut by_soft = false;
+            let mut label = false;
             let kind = if figure {
                 "figure_text"
             } else if near_edge && ls.len() == 1 && n_chars < 120 {
@@ -1968,7 +2209,7 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
             } else if strong || soft {
                 by_soft = !strong;
                 "heading"
-            } else if ["Figure ", "Fig. ", "Table ", "Box ", "Hình ", "Bảng "]
+            } else if ["Figure ", "Fig. ", "Table ", "Box ", "Hình ", "Bảng ", "FIGURE ", "TABLE ", "BOX "]
                 .iter()
                 .any(|p| text.starts_with(p))
             {
@@ -1976,6 +2217,7 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
             } else if starts_item(&text) {
                 "list_item"
             } else if size < 0.9 * body && ls.len() == 1 && text.chars().count() < 30 {
+                label = true;
                 "figure_text"
             } else if size < 0.9 * body {
                 "footnote"
@@ -1983,6 +2225,15 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
                 "paragraph"
             };
             soft_marks.push(by_soft);
+            label_marks.push(label);
+            // A hanging item: its later lines start under its text.
+            let (hang, bullet_color) = match ls[0].bullet {
+                Some((x, c)) if x - x0 < 4.0 * size && ls[1..].iter().all(|l| (l.x0 - x).abs() < 0.6 * size) => {
+                    ((x - x0).max(0.0), c)
+                }
+                _ => (0.0, 0),
+            };
+            let translate = ocr || !jumbled(&text, x1 - x0, ls.len(), size);
             SrcBlock {
                 id: 0,
                 kind: kind.into(),
@@ -1995,10 +2246,12 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
                 italic,
                 align: align.into(),
                 col: c,
-                translate: true,
+                translate,
                 cont: false,
                 rot: 0,
                 sans: None,
+                hang,
+                bullet_color,
             }
         })
         .collect();
@@ -2009,6 +2262,7 @@ fn layout_inner(pg: &PageGlyphs, ocr: bool, min_letters: usize, prof: Option<&Pr
             b.kind = "paragraph".into();
         }
     }
+    text_labels(&mut blocks, &label_marks);
     // Reading order: band by band from the top (odt-agent); in a band, what
     // spans the columns above them, the columns left to right, what spans
     // them below.
@@ -2297,5 +2551,92 @@ mod tests {
         let l = layout(&page(g)).expect("text page");
         let b = l.blocks.iter().find(|b| b.text.contains("20,000")).expect("the line");
         assert_eq!(b.lines, 8, "cut out of its paragraph: {}", b.text);
+    }
+
+    /// odt-agent: "L" (drop cap) + "ewy body…": one paragraph, and the text of
+    /// the other column is not drawn into it.
+    #[test]
+    fn drop_cap_joins_its_paragraph() {
+        let mut g = Vec::new();
+        for k in 0..20 {
+            g.extend(word(54.0, 100.0 + 9.5 * k as f32, "narrow column text ab", 7.5));
+        }
+        g.extend(word(169.0, 171.0, "L", 90.0));
+        for k in 0..14 {
+            let (x, t) = match k {
+                0 => (222.0, "ewy body dementia is the second most common one of all it"),
+                1..=4 => (222.0, "Parkinson disease dementia and both of them are relatedit"),
+                _ => (178.0, "neurites composed of misfolded protein and the term has been used"),
+            };
+            g.extend(word(x, 105.0 + 13.0 * k as f32, t, 10.5));
+        }
+        let l = layout(&PageGlyphs { width: 585.0, height: 783.0, glyphs: g, images: Vec::new() }).unwrap();
+        assert!(l.blocks.iter().all(|b| b.size < 20.0), "{:?}", l.blocks);
+        let b = l.blocks.iter().find(|b| b.text.starts_with("Lewy body")).expect("drop cap joined");
+        assert_eq!(b.lines, 14, "{}", b.text);
+        assert!((b.rect[0] - 178.0).abs() < 1.0);
+        assert!(!b.text.contains("narrow"));
+    }
+
+    #[test]
+    fn a_superscript_still_joins_its_line() {
+        let mut g = word(50.0, 100.0, "CO", 20.0);
+        g.extend(word(70.5, 103.0, "2", 9.0));
+        assert_eq!(make_lines(&g, &[])[0].text, "CO₂");
+    }
+
+    #[test]
+    fn jumbled_text_is_not_sent() {
+        assert!(jumbled(&"abcdefghij".repeat(30), 478.0, 1, 90.0));
+        assert!(!jumbled("Dementia With Lewy Bodies and more words here", 500.0, 1, 24.0));
+        assert!(!jumbled(&"abcdefghi ".repeat(8), 350.0, 1, 10.0));
+    }
+
+    /// odt-agent: a table in small type: subheads and one-word items are text,
+    /// a wrapped item is one block that hangs beside its bullet.
+    #[test]
+    fn small_bullet_list_is_whole() {
+        let mut g = Vec::new();
+        for k in 0..6 {
+            g.extend(word(60.0, 60.0 + 13.0 * k as f32, "running text of the page set in the body size, line after line", 10.5));
+        }
+        g.extend(word(60.0, 200.0, "Required features", 8.5));
+        let mut item = |y: f32, t: &str| {
+            g.extend(word(60.0, y, "◆", 8.5));
+            g.extend(word(70.0, y, t, 8.5));
+        };
+        item(216.0, "Impairment in one or more cognitive domains, executive");
+        item(242.0, "Fluctuations");
+        g.extend(word(70.0, 226.4, "function, and visual processing", 8.5));
+        g.extend(word(400.0, 500.0, "Axis label", 8.5));
+        let l = layout(&PageGlyphs { width: 585.0, height: 783.0, glyphs: g, images: Vec::new() }).unwrap();
+        let of = |t: &str| l.blocks.iter().find(|b| b.text.starts_with(t)).unwrap_or_else(|| panic!("{t}: {:?}", l.blocks));
+        assert_eq!(of("Required").kind, "footnote");
+        let it = of("◆ Impairment");
+        assert_eq!((it.kind.as_str(), it.lines, it.hang), ("list_item", 2, 10.0));
+        assert_eq!(of("◆ Fluct").kind, "list_item");
+        assert_eq!(of("Axis").kind, "figure_text");
+    }
+
+    #[test]
+    fn a_lettered_item_is_no_aside() {
+        assert!(opens_aside("(CASE 2-1). The next"));
+        assert!(!opens_aside("(B) RSR pattern"));
+        assert!(!opens_aside("(iii) small Q waves"));
+        assert!(!opens_aside("RSR pattern"));
+    }
+
+    #[test]
+    fn sidebar_is_a_column() {
+        let mut g = Vec::new();
+        for k in 0..30 {
+            g.extend(word(54.0, 80.0 + 13.0 * k as f32, "Studies suggest survival of approximately five years after onset ab", 10.5));
+        }
+        for k in 0..7 {
+            g.extend(word(422.0, 85.0 + 10.6 * k as f32, "used to treat it in the", 8.5));
+        }
+        let l = layout(&PageGlyphs { width: 585.0, height: 783.0, glyphs: g, images: Vec::new() }).unwrap();
+        assert_eq!(l.columns, 2);
+        assert_eq!(l.blocks.iter().map(|b| b.lines).max(), Some(30));
     }
 }

@@ -334,7 +334,7 @@ struct SrcPage {
 }
 
 /// Bump when what `extract` saves changes: an older `nguon.json` is read again.
-const SOURCE_VERSION: u32 = 12;
+const SOURCE_VERSION: u32 = 13;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Source {
@@ -633,6 +633,8 @@ fn light_page<'a>(page: usize, ps: impl Iterator<Item = (&'a str, &'a str)>) -> 
             cont: false,
             rot: 0,
             sans: None,
+            hang: 0.0,
+            bullet_color: 0,
         })
         .collect();
     SrcPage { page, width: 0.0, height: 0.0, columns: 1, images: Vec::new(), blocks }
@@ -897,7 +899,24 @@ fn odd_answer(src: &str, t: &str, lang: &str) -> Option<&'static str> {
     if t.chars().map(script_of).any(|s| s != 0 && !have.contains(&s) && !allowed.contains(&s)) {
         return Some("chu_la");
     }
+    if refused(src, t) {
+        return Some("tu_choi");
+    }
     length_odd(src, t)
+}
+
+/// odt-agent: the AI says it cannot read the passage instead of translating
+/// it. Sent again, sooner or later one makes up a text (a paragraph on LDL
+/// cholesterol in an article on dementia): the original stays as printed.
+fn refused(src: &str, t: &str) -> bool {
+    let (src, t) = (src.to_lowercase(), t.to_lowercase());
+    const ABOUT: [&str; 8] = ["ocr", "translat", "character recognition", "garbled", "scrambled", "illegible", "unreadable", "legible"];
+    const SAYS: [&str; 14] = [
+        "lỗi ocr", "lỗi nhận dạng", "ký tự bị xáo trộn", "ký tự bị lỗi", "không thể dịch", "không dịch được",
+        "bản quét rõ hơn", "cannot be translated", "cannot translate", "can't translate", "unable to translate",
+        "ocr error", "garbled", "text is unreadable",
+    ];
+    !ABOUT.iter().any(|w| src.contains(w)) && SAYS.iter().any(|w| t.contains(w))
 }
 
 /// odt-agent: pages where two or more saved translations do not fit their
@@ -1435,6 +1454,7 @@ below into the target language only, numbers exactly as in the source, about as 
         let mut retry: Vec<Item> = Vec::new();
         let mut bad_numbers = Vec::new();
         let mut odd = Vec::new();
+        let mut unread = Vec::new();
         let mut got = 0;
         {
             let mut d = done.lock().unwrap();
@@ -1442,6 +1462,12 @@ below into the target language only, numbers exactly as in the source, about as 
                 let t = r.map.get(&it.key).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
                 if t.is_empty() {
                     retry.push(it.clone());
+                    continue;
+                }
+                if refused(&it.text, t) {
+                    unread.push(json!({"key": it.key, "tra_loi": t, "ai": lane.name}));
+                    save(&mut d, it, Done { t: it.text.clone(), m: model.clone(), g: true, s: src_hash(&it.text) });
+                    got += 1;
                     continue;
                 }
                 let lost = || if light { tep::broken(&it.kind, &it.text, t) } else { None };
@@ -1478,6 +1504,10 @@ below into the target language only, numbers exactly as in the source, about as 
         }
         for b in &odd {
             log.ev("bat_thuong", b.clone());
+        }
+        for b in &unread {
+            log.ev("khong_doc_duoc", b.clone());
+            say!("Đoạn {}: AI báo không đọc được, giữ nguyên bản gốc.", b["key"].as_str().unwrap_or(""));
         }
         if !retry.is_empty() {
             if tries < MAX_TRIES {
@@ -1690,7 +1720,7 @@ JSON object KEY → new text.\nITEMS:\n"
                     // Numbers: no worse than the translation it replaces.
                     let worse = check::number_diff(s, t).is_some()
                         && check::number_diff(s, t) != check::number_diff(s, cur);
-                    if t.is_empty() || len >= cur.chars().count() || worse {
+                    if t.is_empty() || len >= cur.chars().count() || worse || refused(s, t) {
                         // Asked once: the next run does not pay for it again.
                         if let Some(e) = d.get_mut(k) {
                             e.g = true;
@@ -1801,6 +1831,12 @@ fn widen(p: &SrcPage, b: &pdftext::SrcBlock) -> ([f32; 4], String, f32) {
     if cell && p.blocks.iter().any(|o| o.id != b.id && o.kind == "table_cell" && (o.rect[0] - r[0]).abs() < 1.5 && (o.rect[2] - r[2]).abs() > 3.0) {
         return (r, b.align.clone(), free_r);
     }
+    // odt-agent: a list item, or a line flush left with others, is left aligned
+    // even when it happens to end at the right edge or to lie in the middle.
+    let flush = body.iter().filter(|o| o.id != b.id && (o.rect[0] - r[0]).abs() < 1.0).count();
+    if flush >= 2 || b.text.trim_start().starts_with(pdftext::is_bullet) {
+        return (r, b.align.clone(), free_r);
+    }
     let width = (right - left).max(1.0);
     if (right - r[2]).abs() < 3.0 && r[0] - left > 0.25 * width {
         return ([free_l, r[1], r[2], r[3]], "right".into(), r[2]);
@@ -1857,7 +1893,11 @@ fn page_result(p: &SrcPage, done: &BTreeMap<String, Done>, figure: bool) -> Buil
                 (r[2] / w * 1000.0).clamp(0.0, 1000.0),
             ],
             kind: b.kind.clone(),
-            text: d.t.clone(),
+            // A bullet the AI left out: the original one is erased with its line.
+            text: match b.text.trim_start().chars().next() {
+                Some(k) if b.hang > 0.0 && !d.t.trim_start().starts_with(pdftext::is_bullet) => format!("{k} {}", d.t),
+                _ => d.t.clone(),
+            },
             bold: b.bold,
             align,
             lines: b.lines.max(1),
@@ -1870,6 +1910,8 @@ fn page_result(p: &SrcPage, done: &BTreeMap<String, Done>, figure: bool) -> Buil
             room_x1: room_x1 / w * 1000.0,
             rot: b.rot,
             sans: b.sans,
+            hang: b.hang,
+            bullet_fg: (b.hang > 0.0).then(|| [(b.bullet_color >> 16) as u8, (b.bullet_color >> 8) as u8, b.bullet_color as u8]),
         });
     }
     let r = PageResult {
@@ -4138,6 +4180,35 @@ mod tests {
         // Without the page before, nothing to continue.
         let only2: HashSet<usize> = [2].into();
         assert!(items_of(&src, &only2, false).iter().all(|i| !i.cont));
+    }
+
+    /// The real answers to a jumbled passage, before one AI made up a text.
+    #[test]
+    fn an_ai_that_cannot_read_is_not_a_translation() {
+        for t in [
+            "Nội dung văn bản bị lỗi OCR nặng, không thể khôi phục đầy đủ; tham khảo bản gốc.",
+            "Nội dung này bị lỗi nhận dạng ký tự (OCR) nghiêm trọng nên không thể khôi phục chính xác.",
+            "Đoạn văn này có các ký tự bị xáo trộn nên không thể dịch chính xác.",
+        ] {
+            assert!(refused("NUPUDuucdmRnslNSoraoeeOEltnLPanliAaDDeoboaat", t), "{t}");
+        }
+        assert!(!refused("The nerve cannot recover.", "Dây thần kinh không thể khôi phục."));
+        assert!(!refused("These OCR errors cannot be translated.", "Các lỗi OCR này không thể dịch."));
+    }
+
+    #[test]
+    fn list_items_stay_left_aligned() {
+        let b = |id: usize, x0: f32, x1: f32, t: &str| -> pdftext::SrcBlock {
+            serde_json::from_value(json!({"id": id, "kind": "list_item", "text": t, "rect": [x0, 100.0 + 16.0 * id as f32, x1, 109.0 + 16.0 * id as f32],
+                "size": 8.5, "leading": 0.0, "lines": 1, "bold": false, "italic": false, "align": "left", "col": 0,
+                "translate": true, "cont": false, "rot": 0})).unwrap()
+        };
+        let p = SrcPage { page: 1, width: 585.0, height: 783.0, columns: 1, images: Vec::new(), blocks: vec![
+            b(1, 53.0, 93.0, "TABLE 2-2"), b(2, 178.0, 532.0, "◆ ends at the right edge"),
+            b(3, 178.0, 407.0, "◆ lies in the middle"), b(4, 178.0, 300.0, "Core features"), b(5, 178.0, 407.0, "Middle too")] };
+        for k in 1..5 {
+            assert_eq!(widen(&p, &p.blocks[k]).1, "left", "{}", p.blocks[k].text);
+        }
     }
 
     #[test]

@@ -527,6 +527,7 @@ mod tests {
             italic: false,
             visible: true,
             cell: false,
+            bullet: None,
             font,
             color: 0,
         }

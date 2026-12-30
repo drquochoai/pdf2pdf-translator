@@ -108,6 +108,12 @@ pub struct Block {
     /// None = the document's family.
     #[serde(default)]
     pub sans: Option<bool>,
+    /// odt-agent: list item: distance (points) from its bullet to its text, whose
+    /// lines all start there (0 = no hanging indent), and the bullet's colour.
+    #[serde(default)]
+    pub hang: f32,
+    #[serde(default)]
+    pub bullet_fg: Option<[u8; 3]>,
     /// Reading direction (0, 90 = up the page, 270 = down the page): the box is
     /// on the page, the text runs along the direction.
     #[serde(default)]
@@ -491,6 +497,8 @@ pub fn parse_blocks(v: &Value) -> Vec<Block> {
             skip: false,
             room_x1: 0.0,
             sans: None,
+            hang: 0.0,
+            bullet_fg: None,
             rot: 0,
         });
     }

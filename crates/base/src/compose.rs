@@ -121,6 +121,17 @@ fn family_of(b: &crate::page::Block, opts: &ComposeOptions) -> Family {
     }
 }
 
+/// odt-agent: bullet, text and hanging indent of a list item; without one the
+/// whole text at the edge of the box.
+fn hung(b: &Block) -> (Option<char>, &str, f32) {
+    let t = b.text.trim_start();
+    let mut c = t.chars();
+    match c.next() {
+        Some(k) if b.hang > 0.0 && b.rot == 0 && crate::pdftext::is_bullet(k) => (Some(k), c.as_str().trim_start(), b.hang),
+        _ => (None, &b.text, 0.0),
+    }
+}
+
 fn norm_word(w: &str) -> String {
     w.trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()
@@ -330,8 +341,8 @@ fn flow(r: &PageResult, opts: &ComposeOptions) -> Vec<Option<(f32, f32)>> {
                     room > 2.0 && b.lines <= 2 && !matches!(align, Align::Center | Align::Right);
                 let f = layout::fit(
                     m,
-                    &b.text,
-                    rc[2] - rc[0] + if widen { room } else { 0.0 },
+                    hung(b).1,
+                    rc[2] - rc[0] - hung(b).2 + if widen { room } else { 0.0 },
                     1.0e6,
                     size,
                     1.0,
@@ -432,9 +443,12 @@ pub fn plan_page(r: &PageResult, opts: &ComposeOptions) -> Vec<BlockPlan> {
         let room = (b.room_x1 - x1).max(0.0) / 1000.0 * w;
         let may_widen =
             !turned && room > 2.0 && b.lines <= 2 && !matches!(align, Align::Center | Align::Right);
+        // odt-agent: the text of a list item hangs beside its bullet.
+        let (_, text, hang) = hung(b);
+        (bx, bw) = (bx + hang, bw - hang);
         let (fitted, bw) = fit_best(
             m,
-            &b.text,
+            text,
             bw,
             bh,
             orig,
@@ -533,7 +547,7 @@ fn harmonize(r: &PageResult, opts: &ComposeOptions, plans: &mut [BlockPlan]) {
             if p.fitted.size > typical + 0.05 {
                 let b = &r.blocks[p.index];
                 let m = metrics(family_of(b, opts), b.bold);
-                p.fitted = layout::fit(m, &b.text, p.w, p.h, typical, 1.0, Align::parse(&b.align));
+                p.fitted = layout::fit(m, hung(b).1, p.w, p.h, typical, 1.0, Align::parse(&b.align));
                 p.marks = if opts.term_marks {
                     find_marks(b, &p.fitted, m, p.x, p.y)
                 } else {
@@ -688,6 +702,20 @@ fn overlay(
         } else {
             &fonts.sym_regular
         };
+        if let ((Some(k), _, hang), Some(line)) = (hung(b), p.fitted.lines.first()) {
+            surface.set_fill(Some(fill(b.bullet_fg.unwrap_or(b.fg))));
+            let s = k.to_string();
+            for (piece, face) in m.runs(&s) {
+                let f = match face {
+                    layout::Face::Text => font.clone(),
+                    layout::Face::Symbols => sym.clone(),
+                    layout::Face::Math => fonts.math.clone(),
+                };
+                let at = Point::from_xy(p.x - hang, p.y + line.baseline);
+                surface.draw_text(at, f, p.fitted.size, piece, false, TextDirection::Auto);
+            }
+            surface.set_fill(Some(fill(b.fg)));
+        }
         for line in &p.fitted.lines {
             for (i, word) in line.words.iter().enumerate() {
                 // odt-agent: the space after a word is written too. Readers that
@@ -1113,6 +1141,8 @@ mod tests {
             skip: false,
             room_x1: 0.0,
             sans: None,
+            hang: 0.0,
+            bullet_fg: None,
             rot: 0,
         }
     }

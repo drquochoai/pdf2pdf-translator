@@ -232,6 +232,7 @@ Trong một thư mục sách:
 | `lo_rut_gon`, `rut_gon` | lượt viết gọn | `truoc` → `sau` ký tự, `gioi_han` |
 | `xoa_them` | quét thêm dòng chữ gốc sót | `trang`, `dong` |
 | `tran_chu` | khối vẫn không vừa khi dựng | `trang`, `khoi`, `co_chu`/`co_goc` |
+| `khong_doc_duoc` | AI báo không đọc được đoạn này; giữ nguyên chữ gốc | `key` |
 | `thong_ke`, `ai_tong_ket`, `dung_pdf`, `ket_thuc` | tổng kết | token tổng, từng AI: số lần gọi / lỗi / giây trung bình / lý do ngừng, số trang, file kết quả |
 
 ---

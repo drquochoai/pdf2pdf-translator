@@ -397,6 +397,8 @@ mod tests {
             skip: false,
             room_x1: 0.0,
             sans: None,
+            hang: 0.0,
+            bullet_fg: None,
             rot: 0,
         }
     }

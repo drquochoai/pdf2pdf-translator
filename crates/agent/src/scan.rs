@@ -233,6 +233,8 @@ pub fn page_result(
             room_x1: 0.0,
             rot: 0,
             sans: b.sans,
+            hang: 0.0,
+            bullet_fg: None,
         });
     }
     widen(&mut blocks);

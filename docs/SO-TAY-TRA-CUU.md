@@ -150,6 +150,8 @@ Phần việc đang dở **luôn quay lại hàng đợi**; AI khác đang rản
 | Nhiều file nhỏ | Các file vừa trong một lô (mặc định 8.000 ký tự) được gộp chung một lượt gọi |
 | Sửa file gốc rồi dịch lại | Chỉ gửi đoạn mới hoặc đã đổi (file phải ở đúng đường dẫn cũ) |
 | AI làm mất dấu giữ chỗ của link / mã, hoặc lệch số ô bảng | Hỏi lại tối đa 2 lần; vẫn thiếu thì link / mã được đặt ở cuối câu, dòng bảng giữ nguyên bản gốc |
+| `Đoạn …: AI báo không đọc được, giữ nguyên bản gốc.` | AI trả lời kiểu "không thể dịch" thay vì bản dịch: không in câu đó, không hỏi AI khác (dễ bịa nội dung); đoạn giữ chữ gốc, ghi `khong_doc_duoc` trong `nhat-ky.jsonl`. Bạn mở trang đó so với bản gốc |
+| Chữ trong PDF in chồng lên nhau thành chuỗi không đọc được | Không gửi AI, giữ nguyên như bản gốc |
 | Word (.docx) | Dịch chữ, bảng, khung chữ, chú thích, mục lục, đầu / chân trang; giữ kiểu chữ, đậm / nghiêng, link, hình, công thức. Chữ nằm trong hình, biểu đồ, SmartArt và ghi chú bên lề (comment) không dịch |
 | Word có theo dõi thay đổi | Bản dịch lấy chữ sau khi chấp nhận thay đổi, ở những đoạn được dịch |
 | Word song ngữ | Đoạn dịch nằm ngay dưới đoạn gốc; mục lục, chú thích, đầu / chân trang chỉ có bản dịch |

@@ -34,6 +34,8 @@ liên quan. Báo kết quả kiểm: PASS / FAIL / NOT RUN. Không bịa kết q
 - `crates/base` — chép từ `odtranslate-core` 1.8.0 (pdftext, strip, compose, layout, render, terms,
   glossary, page, outline, scanpage, jsonfix, textlayer). Sửa riêng của dự án này đánh dấu `odt-agent:`
   trong comment (`grep -rn "odt-agent:" crates/base`).
+  `pdftext`: chữ cái lớn đầu đoạn (`join_drop_caps`), cột KEY POINTS bên lề (`side_column`), chữ chồng không gửi AI
+  (`jumbled`), mục danh sách treo (`hang`, `bullet_color` → `compose::hung`). AI từ chối dịch → `main::refused`.
 - `crates/agent/src/main.rs` — lệnh `tach`, `dich`, `dung`, `xem`, `sach`, `cau-hinh`, `kiem-tra`; chia lô;
   lượt viết gọn; quét chữ sót.
 - `crates/agent/src/config.rs` — `cau-hinh.toml` (mẫu: `cau-hinh.mau.toml`, nhúng vào chương trình); mỗi thư mục
